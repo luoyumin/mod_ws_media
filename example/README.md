@@ -21,3 +21,19 @@ Recordings are written to `./ws_media_recordings/`. For `stereo` capture the WAV
 has left = read (self), right = write (peer).
 
 > Illustrative only — a minimal reference sink, not production code.
+
+## Persistent inbound mode
+
+`receive_client.py` connects to the module's server and records successive legs
+on the same connection. Requires Python 3.10+ and `websockets>=14`.
+
+```sh
+export WS_MEDIA_TOKEN='your-configured-token'
+python3 example/receive_client.py wss://fs.example:8443/media LEG_UUID_A LEG_UUID_B --seconds 10
+```
+
+Configure the listener and credentials first (see
+[server protocol](../docs/SERVER_PROTOCOL.md)). Both legs must be live when
+selected. Without `--seconds`, each recording runs until the corresponding leg
+ends. Use `--ca` for a private CA; certificate verification stays enabled. This
+client does not start, answer or terminate calls.

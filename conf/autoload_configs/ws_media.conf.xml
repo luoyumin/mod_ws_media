@@ -1,6 +1,6 @@
-<configuration name="ws_media.conf" description="WebSocket Media Bridge Module">
+<configuration name="ws_media.conf" description="WebSocket Media Export Module">
   <settings>
-    <!-- WebSocket server configuration -->
+    <!-- Outbound client defaults (existing API / dialplan mode) -->
     <param name="ws-host" value="localhost"/>
     <param name="ws-port" value="8080"/>
     <param name="ws-path" value="/media"/>
@@ -25,6 +25,20 @@
 
     <!-- Seconds to stay in bypass before retrying the backend (0 = never recover) -->
     <param name="bypass-recovery-interval" value="30"/>
+
+    <!-- Inbound listeners: 0 disables a listener. Distinct WS / WSS ports. -->
+    <param name="server-listen-ip" value="127.0.0.1"/>
+    <param name="server-path" value="/media"/>
+    <param name="server-ws-port" value="0"/>
+    <param name="server-wss-port" value="0"/>
+    <!-- Required when either listener is enabled. No anonymous fallback. -->
+    <!-- <param name="server-auth-token" value="replace-with-a-random-secret"/> -->
+    <!-- Independent files in the FreeSWITCH certificate directory. -->
+    <!-- <param name="server-cert-file" value="$${certs_dir}/ws_media.crt"/> -->
+    <!-- <param name="server-key-file" value="$${certs_dir}/ws_media.key"/> -->
+    <param name="max-connections" value="256"/>
+    <param name="handshake-timeout" value="5"/>
+    <param name="close-timeout-ms" value="1000"/>
 
     <!-- NOTE: these are DEFAULTS. Per-call overrides come from the start
          command / channel variables (ws_media_url, ws_media_in, ws_media_role,

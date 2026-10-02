@@ -7,20 +7,15 @@ service over a WebSocket** in real time. The audio is decoded **L16 PCM**, so th
 server never deals with the RTP codec. Built for real-time ASR / transcription,
 recording, and audio analytics.
 
-Self-contained WebSocket client (RFC 6455) on top of OpenSSL — **no
-libwebsockets, no gRPC, no extra runtime dependencies** beyond OpenSSL.
+**Development branch:** client and server transports use libwebsockets + OpenSSL.
+Existing outbound capture remains tap-only. New inbound WS/WSS listeners allow a
+trusted client to select a leg, receive its audio, and reuse the same connection
+for another leg after the first stops. One active leg per connection; no audio
+injection, pause/resume or multiplexing.
 
-> **v1.2 — tap only.** This version captures/forks audio out; it is **completely
-> non-intrusive** (read-only, never modifies or injects audio into the call).
-> Injection and cross-leg routing are on the roadmap (see
-> [`docs/DESIGN.md`](docs/DESIGN.md), which states exactly what is implemented
-> and what is still design). Validated on live calls and under a soak test.
-
-> **Upgrading from v1.1.0 or earlier?** If you attach with `in=read` or
-> `in=write` (`in=read` is the default), those releases can leave the leg
-> unhangupable and stream fabricated filler audio. See
-> [`CHANGELOG.md`](CHANGELOG.md) for what was affected and why `in=stereo` /
-> `in=mixed` were not.
+See [server protocol](docs/SERVER_PROTOCOL.md), [architecture](docs/DESIGN.md)
+and [integration tests](tests/README.md). See [validation scope](docs/VALIDATION.md)
+for measured checks and remaining limits. This branch has not been released.
 
 ---
 
@@ -39,7 +34,7 @@ libwebsockets, no gRPC, no extra runtime dependencies** beyond OpenSSL.
     (peer)** — natural speaker separation
 - **Codec-agnostic** — media-bug audio is always decoded L16, so it works the
   same for PCMU/PCMA/G.722/Opus. Sample rate is the channel's native rate.
-- **Graceful degradation** — automatic reconnect, and a recoverable *bypass*
+- **Graceful degradation** — automatic reconnect in client mode, and a recoverable *bypass*
   mode (the call continues untouched when the backend is unreachable).
 - **TLS** (`wss://`) with optional certificate verification and SNI.
 - **Observability** — FreeSWITCH CUSTOM events for start/stop/connect/error.
@@ -47,7 +42,7 @@ libwebsockets, no gRPC, no extra runtime dependencies** beyond OpenSSL.
 ## How it works
 
 The module attaches a FreeSWITCH media bug (stream tap) to the leg. In the
-`READ` callback it pulls decoded, already-synchronized L16 frames via
+`READ` callback (`WRITE` for a write-only tap) it pulls decoded, already-synchronized L16 frames via
 `switch_core_media_bug_read` and streams them to the WebSocket server. Direction
 semantics (fixed by FreeSWITCH, verified by live test):
 
@@ -61,6 +56,8 @@ Routing is intentionally kept out of the module: it is a faithful per-leg pipe.
 
 - FreeSWITCH **1.10.x** (headers to build against).
 - OpenSSL (libssl + libcrypto).
+- libwebsockets **4.3.x** development headers/library, built with client, server
+  and OpenSSL support; async DNS is recommended (see architecture limitations).
 - A C compiler + `make`; `pkg-config` recommended.
 
 The channel must have a **real media path** — the media bug cannot attach to a
@@ -145,8 +142,8 @@ uuid_ws_media <uuid> stats
 ```
 
 `stats` prints the live counters for that leg. `frames_dropped` is the one to
-watch: it only grows when the send buffer is already at `max-queue-size`, i.e.
-when the peer or the network cannot keep up with the capture.
+watch: it grows when queued audio must be trimmed or a captured frame cannot
+fit the configured queue. It counts drop operations, not exact lost 20ms frames.
 
 ```
 state          : connected        # connected | reconnecting | bypass
@@ -155,7 +152,8 @@ retry_count    : 0
 frames_sent    : 2100
 frames_dropped : 0
 bytes_sent     : 33600000
-queued_bytes   : 640 / 8192
+queued_bytes   : 640
+max_queue_size : 8192
 ```
 
 ### Channel variables (dialplan-friendly)
@@ -250,12 +248,36 @@ much got through before the drop.
 | `ws-query-params` | – | Extra query string on the handshake URL |
 | `max-queue-size` | `8192` | Per-buffer byte cap before dropping oldest |
 | `drop-threshold` | `4096` | Target size to trim back to when dropping |
-| `reconnect-interval` | `5` | Seconds between reconnects (and socket I/O timeout) |
+| `reconnect-interval` | `5` | Seconds between client retries (also client connect timeout) |
 | `max-retry-count` | `3` | Reconnect attempts before bypass |
 | `bypass-recovery-interval` | `30` | Seconds in bypass before retrying (`0` = never) |
 
 Per-call values (URL, capture mode, role, call_id, metadata) come from the
 command / channel variables above and override these defaults.
+
+## Inbound server mode
+
+Listeners are disabled by default. Set `server-ws-port` and/or `server-wss-port`
+to distinct ports, set `server-auth-token`, and configure the listen address.
+WSS additionally requires `server-cert-file` (PEM chain) and `server-key-file`.
+The default bind address is loopback. Use WS only on a trusted network or behind
+a TLS proxy. Neither listener shares the existing FreeSWITCH 7443 socket.
+
+Connect with subprotocol `ws-media-v1` and header `Authorization: Bearer <token>`.
+After `ready`, send `{"action":"start","id":"1","leg_uuid":"...","in":"stereo"}`.
+The module sends `start`, binary PCM, then `stop`. In server mode **stop leaves
+the connection open**; wait for stop before binding the next leg.
+
+```text
+ws_media connections
+ws_media stats <connection_id>
+ws_media close <connection_id>
+uuid_ws_media <uuid> stop
+uuid_ws_media <uuid> stats
+```
+
+See [SERVER_PROTOCOL.md](docs/SERVER_PROTOCOL.md) for authentication, responses,
+errors, cleanup and the example client.
 
 ## Roadmap
 

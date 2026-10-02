@@ -3,6 +3,29 @@
 Notable changes per release. Releases before v1.2.0 are described in the
 [GitHub Releases](https://github.com/luoyumin/mod_ws_media/releases) notes.
 
+## Unreleased
+
+- Both client and server transports now use libwebsockets 4.3.x + OpenSSL.
+  The hand-written handshake / frame codec and per-leg network threads are removed.
+- Optional, independently configured WS and WSS listeners, Bearer authentication,
+  and the `ws-media-v1` control protocol. Listeners default to disabled.
+- A persistent server connection can capture successive legs. Exactly one leg
+  per connection and one export per leg; stop / hangup releases the binding,
+  not the connection. No multiplexing or injection.
+- `ws_media connections|stats|close` manages transport connections. Existing
+  `uuid_ws_media` and dialplan entry points remain available.
+- Write-only capture reads on the WRITE callback: FS emits READ only when
+  READ_STREAM is enabled. Previously write-only capture could emit no PCM.
+- Per-leg queues have a hard byte cap and trim on PCM sample boundaries.
+  Disconnected / ended streams discard queued audio. Start/stop JSON is escaped
+  and validated rather than formatted into fixed-size buffers.
+- Intentional stricter input handling: invalid config fails module load;
+  invalid capture modes, metadata and command arguments return errors. Config
+  no longer silently clamps malformed values. Stats retains text key/value form
+  and adds transport, but exact whitespace and queue formatting are not stable.
+- TLS verification, when enabled for outbound connections, includes hostname
+  checking. The legacy `ws-ssl-verify=false` default remains for compatibility.
+
 ## v1.2.0
 
 Capture and teardown correctness, plus the observability needed to catch this
