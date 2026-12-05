@@ -120,6 +120,8 @@ jobs:
           nm -gU mod_ws_media.so | grep -q mod_ws_media_load
 
       - name: Exercise media capture on FreeSWITCH 1.11
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: |
           python3 -m venv "$RUNNER_TEMP/ws-media-venv"
           "$RUNNER_TEMP/ws-media-venv/bin/pip" install 'websockets>=14,<17'
@@ -127,6 +129,16 @@ jobs:
           test -f "$FS_MODULES/mod_loopback.so"
           FS_MODULES="$FS_MODULES" OPENSSL="$(brew --prefix openssl@3)/bin/openssl" \
             PYTHON="$RUNNER_TEMP/ws-media-venv/bin/python" SIP_MEDIA_TEST=1 sh tests/run-integration.sh
+
+      - name: FreeSWITCH integration logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-media-integration-logs
+          path: |
+            ${{ runner.temp }}/ws-media-integration.*/stdout.log
+            ${{ runner.temp }}/ws-media-integration.*/log/*.log
+          if-no-files-found: ignore
 
       - name: Staged install (no root paths touched)
         run: |

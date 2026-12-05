@@ -219,6 +219,13 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
             w.ping(b'health').wait(2)
             w.send('{invalid')
             check(event(w, 'error')['code'] == 'invalid_json', 'invalid JSON')
+        if a.wss_url:
+            # Reuse tests on one open socket do not cover new TLS handshakes.
+            for _ in range(16):
+                probe, _ = ws_open(a.wss_url)
+                with probe:
+                    check(probe.ping().wait(2), 'fresh WSS connection missed Pong')
+
         for url in filter(None, [a.ws_url, a.wss_url]):
             w, cid = ws_open(url)
             with w:
@@ -229,12 +236,15 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                     start = event(w, 'start')
                     check(start['capture']['mode'] == mode, start)
                     check(start['call_id'] == 'business"id', start)
-                    audio(w, .2)  # let playback and echo establish both directions
-                    data = audio(w)
+                    audio(w, .5)  # let loopback playback and echo settle
+                    started = time.monotonic()
+                    data = audio(w, 1.5)
+                    elapsed = time.monotonic() - started
                     ch = start['media_format']['channels']
                     check(len(data) % (2*ch) == 0, 'sample alignment')
                     seconds = len(data)/(2*ch*start['media_format']['sample_rate'])
-                    check(.2 < seconds < .7, f'not realtime: {seconds}')
+                    check(.75 < seconds / elapsed < 1.25,
+                          f'{mode} delivered {seconds:.3f}s of PCM in {elapsed:.3f}s')
                     samples = struct.unpack('<'+'h'*(len(data)//2), data)
                     check(max(samples)-min(samples) > 5000, 'missing test tone')
                     for track in range(ch):
