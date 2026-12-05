@@ -269,13 +269,30 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                     start = event(w, 'start')
                     check(start['capture']['mode'] == mode, start)
                     check(start['call_id'] == 'business"id', start)
+                    reference = Path(tmp) / f'{u}.wav'
+                    record_vars = {'read': 'RECORD_READ_ONLY=true', 'write': 'RECORD_WRITE_ONLY=true',
+                                   'stereo': 'RECORD_STEREO=true'}
+                    settings = ';'.join(filter(None, ('RECORD_MIN_SEC=0', record_vars.get(mode))))
+                    check('+OK' in api(f'uuid_setvar_multi {u} {settings}'), settings)
                     audio(w, .5)  # let both playback timers settle
+                    check('+OK' in api(f'uuid_record {u} start {reference}'), 'reference recorder start')
                     started = time.monotonic()
                     data = audio(w, 1.5)
                     elapsed = time.monotonic() - started
+                    check('+OK' in api(f'uuid_record {u} stop {reference}'), 'reference recorder stop')
                     ch = start['media_format']['channels']
                     check(len(data) % (2*ch) == 0, 'sample alignment')
                     seconds = len(data)/(2*ch*start['media_format']['sample_rate'])
+                    with wave.open(str(reference), 'rb') as native:
+                        check((native.getnchannels(), native.getframerate()) ==
+                              (ch, start['media_format']['sample_rate']), native.getparams())
+                        native_seconds = native.getnframes() / native.getframerate()
+                    request(w, 'stats', u)
+                    stats = event(w, 'stats')
+                    check(stats['frames_sent'] > 0 and stats['frames_dropped'] == 0, stats)
+                    print(f'PCM {mode}: received={seconds:.3f}s native={native_seconds:.3f}s '
+                          f'elapsed={elapsed:.3f}s', flush=True)
+                    check(abs(native_seconds - seconds) < .12, 'PCM differs from native FreeSWITCH recording')
                     check(.75 < seconds / elapsed < 1.25,
                           f'{mode} delivered {seconds:.3f}s of PCM in {elapsed:.3f}s')
                     samples = struct.unpack('<'+'h'*(len(data)//2), data)
@@ -291,9 +308,6 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                     with other:
                         request(other, 'start', u)
                         check(event(other, 'error')['code'] == 'leg_busy', 'leg exclusivity')
-                    request(w, 'stats', u)
-                    stats = event(w, 'stats')
-                    check(stats['frames_sent'] > 0 and stats['frames_dropped'] == 0, stats)
                     if mode in ('read', 'mixed'):
                         if mode == 'read':
                             check(api(f'uuid_ws_media {u} stop') == '+OK', 'admin stop')
