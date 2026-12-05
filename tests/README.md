@@ -56,8 +56,74 @@ between legs. Each client checks its leg-specific tone, media duration, stats
 and stop. Output includes start-to-first-PCM latency on ready sockets, received
 PCM bytes and the minimum ratio of media duration to wall time. The harness
 accepts 2–128 legs and checks that the module's queues report zero drops.
-`LOAD_QUEUE_BYTES` sets the per-leg PCM queue only for a load run (default 8192
+`LOAD_QUEUE_BYTES` sets the per-leg PCM queue for the concurrent and pause/resume runs (default 8192
 bytes, trim threshold half the capacity).
+
+### Pause and resume latency
+
+```sh
+for tcp_buffer in 0 8192; do
+  for pcm_queue in 8192 32768; do
+    PAUSE_LATENCY_TEST=1 PAUSE_RCVBUF="$tcp_buffer" LOAD_QUEUE_BYTES="$pcm_queue" sh tests/run-integration.sh
+  done
+done
+```
+
+This opt-in benchmark requires the same Sofia modules as the SIP integration
+suite. It uses a single local WS receiver and a synthetic loopback SIP peer.
+The RTP source sends numbered sample pairs every 10 ms. Source and receiver
+use the same monotonic clock. Each single-leg invocation runs a zero-pause control and
+three trials each at 250 ms, 2 s and 8 s. `PAUSE_RCVBUF=0` leaves the TCP
+receive buffer at the OS setting. A positive value requests that many bytes on
+the client socket. `LOAD_QUEUE_BYTES` sets the module's per-leg PCM queue.
+
+The client explicitly pauses transport reads, then drains as fast as it can.
+Each `PAUSE` JSON line reports the first resumed audio's age, recovery time,
+missing source audio in milliseconds, and module queue-drop operations.
+Recovery starts at the first message within the 50 ms age budget followed by
+500 ms continuously within budget, with at most 50 ms between deliveries.
+See the [pause/resume measurements](../docs/VALIDATION.md#receiver-pause-and-resume)
+for the observed ranges and measurement boundaries.
+
+To pause one receiver while 63 other SIP legs continue streaming, run:
+
+```sh
+PAUSE_LATENCY_TEST=1 PAUSE_RCVBUF=0 LOAD_LEGS=64 LOAD_QUEUE_BYTES=32768 sh tests/run-integration.sh
+```
+
+The concurrent probe pauses for 2 s and 8 s during the first background round.
+It checks that every other leg continues sending. The background pool also
+runs its usual tone, duration, queue and reuse checks.
+
+### Capture-to-client latency under impaired WSS
+
+On a disposable little-endian Linux VM, install the SIP suite dependencies,
+NumPy, GNU-compatible linker wrapping, util-linux (`unshare`), iproute2
+(`ip`, `tc` with netem, prio and u32 support) and `ethtool`. Run as root
+inside the VM. Each invocation creates a fresh network namespace, builds a
+test-only module into a temporary directory and starts its own FreeSWITCH.
+
+```sh
+for profile in clean metro wan lossy severe; do
+  sh tests/weaknet/run.sh "$profile" || exit 1
+done
+```
+
+The default is 64 simultaneous authenticated WSS subscriptions, 16 kHz stereo
+PCM, 20 ms frames, the shipping 8 KiB queue and a common 30-second capture
+window. All clients read continuously. `LOAD_LEGS`, `LOAD_SECONDS` (4–180),
+`LOAD_QUEUE_BYTES` and `WEAKNET_SEED` (default 4200) override those settings.
+If using a Python venv, set `PYTHON` to its interpreter. Run
+`python3 tests/weaknet/test_measure.py` to check partial-frame gaps, capture
+window edges and sample-weighted quantiles against known inputs.
+
+The fixture marks each stereo sample with its leg and sequence in the test
+build and logs each frame's monotonic capture timestamp. The receiver records
+when each decrypted binary message returns. The printed directory contains
+the capture ledger and `results.json` with sample-weighted latency percentiles,
+missing samples, longest gaps, per-leg results and traffic control counters.
+For profiles and measured values see the
+[weak-network validation](../docs/VALIDATION.md#64-concurrent-wss-streams-under-network-impairment).
 
 Run `sh tests/test-source-install.sh` with the FreeSWITCH, OpenSSL and
 libwebsockets pkg-config files available to check the source installer and a

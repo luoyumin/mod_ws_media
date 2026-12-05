@@ -39,6 +39,8 @@ p.add_argument('--server-key', help='Test-only TLS key for a legacy peer')
 p.add_argument('--token', required=True)
 p.add_argument('--test-listener-limits', action='store_true', help='Runner has max-connections=4 and handshake-timeout=3')
 p.add_argument('--sip-port', type=int, help='Runner-owned Sofia tone profile')
+p.add_argument('--weaknet', action='store_true', help='Measure marked captures over impaired WSS')
+p.add_argument('--pause-latency', action='store_true', help='Measure a paused receiver with time-marked RTP')
 p.add_argument('--load-legs', type=int, default=0, help='Run two concurrent SIP media rounds on an isolated runner')
 p.add_argument('--load-seconds', type=int, default=30)
 p.add_argument('--cycles', type=int, default=30)
@@ -155,6 +157,14 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                              for n in range(8000)) * 120)
     try:
         check(api('module_exists mod_ws_media') == 'true', 'module not loaded')
+        if a.weaknet:
+            from weaknet.measure import run
+            run(a, api)
+            raise SystemExit(0)
+        if a.pause_latency:
+            from pause_latency import run
+            run(a, api)
+            raise SystemExit(0)
         if a.load_legs:
             from concurrent_media import run
             call_ids = [str(uuid.uuid4()) for _ in range(a.load_legs)]

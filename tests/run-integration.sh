@@ -8,7 +8,8 @@ fs_modules=${FS_MODULES:-$(pkg-config --variable=modulesdir freeswitch)}
 python=${PYTHON:-python3}
 sip_media_test=${SIP_MEDIA_TEST:-0}
 load_legs=${LOAD_LEGS:-0}
-if [ "$load_legs" != 0 ]; then sip_media_test=1; fi
+pause_test=${PAUSE_LATENCY_TEST:-0}
+if [ "$load_legs" != 0 ] || [ "$pause_test" = 1 ]; then sip_media_test=1; fi
 openssl=${OPENSSL:-openssl}
 run=$(mktemp -d "${TMPDIR:-/tmp}/ws-media-integration.XXXXXX")
 fs_pid=
@@ -36,7 +37,7 @@ cp "${MODULE_PATH:-$repo/mod_ws_media.so}" "$run/mod/mod_ws_media.so"
 "$openssl" req -x509 -newkey rsa:2048 -nodes -keyout "$run/certs/server.key" \
  -out "$run/certs/server.crt" -days 2 -subj /CN=localhost \
  -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >"$run/certs/generate.log" 2>&1
-"$python" - "$repo" "$run" "$sip_media_test" "$load_legs" "${LOAD_SECONDS:-30}" "${LOAD_QUEUE_BYTES:-8192}" <<'PY'
+"$python" - "$repo" "$run" "$sip_media_test" "$load_legs" "${LOAD_SECONDS:-30}" "${LOAD_QUEUE_BYTES:-8192}" "$pause_test" <<'PY'
 from pathlib import Path
 import sys
 repo, run = map(Path, sys.argv[1:3])
@@ -58,12 +59,13 @@ x = x.replace('<X-PRE-PROCESS cmd="include" data="autoload_configs/ws_media.conf
  <param name="bypass-recovery-interval" value="2"/>
 </settings></configuration>''')
 load_legs, seconds = map(int, sys.argv[4:6])
-if load_legs:
-    if not 2 <= load_legs <= 128 or seconds < 2:
-        raise ValueError("tone fixture supports 2..128 legs and at least two seconds per round")
+if load_legs or sys.argv[7] == '1':
     queue_bytes = int(sys.argv[6])
     x = x.replace('<param name="max-connections"', f'<param name="max-queue-size" value="{queue_bytes}"/>'
                   f'<param name="drop-threshold" value="{queue_bytes // 2}"/><param name="max-connections"')
+if load_legs:
+    if not 2 <= load_legs <= 128 or seconds < 2:
+        raise ValueError("tone fixture supports 2..128 legs and at least two seconds per round")
     x = x.replace('max-connections" value="4"', f'max-connections" value="{load_legs}"')
     x = x.replace('max-sessions" value="20"', f'max-sessions" value="{4 * load_legs}"')
     x = x.replace('sessions-per-second" value="100"', f'sessions-per-second" value="{max(100, 4 * load_legs)}"')
@@ -106,6 +108,8 @@ set --
 if [ "$sip_media_test" = 1 ]; then
  set -- --sip-port "$(cat "$run/sip-port")"
 fi
+if [ "$pause_test" = 1 ]; then set -- "$@" --pause-latency; fi
+if [ -n "${WEAKNET_TRACE:-}" ]; then set -- "$@" --weaknet; fi
 "$python" "$repo/tests/integration.py" "$@" --load-legs "$load_legs" --load-seconds "${LOAD_SECONDS:-30}" --fs-cli "$fs_cli" --esl-password IntegrationOnly \
  --token integration-test-token --wss-url wss://localhost:18443/media \
  --runtime-config "$run/conf/freeswitch.xml" --ca "$run/certs/server.crt" --server-key "$run/certs/server.key" --cycles "${CYCLES:-30}" --unload-test --test-listener-limits
