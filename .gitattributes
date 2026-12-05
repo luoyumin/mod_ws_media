@@ -1,0 +1,29 @@
+# Release source archives contain the files needed to build, install and use
+# the module. Keep the queue test so that "make test" works from a download.
+* export-ignore
+/LICENSE -export-ignore
+/CHANGELOG.md -export-ignore
+/README.md -export-ignore
+/Makefile -export-ignore
+/Makefile.am -export-ignore
+/mod_ws_media.c -export-ignore
+/src -export-ignore
+/src/ws_media.h -export-ignore
+/src/ws_media_queue.h -export-ignore
+/src/ws_media_session.c -export-ignore
+/src/ws_media_transport.c -export-ignore
+/conf -export-ignore
+/conf/autoload_configs -export-ignore
+/conf/autoload_configs/ws_media.conf.xml -export-ignore
+/docs -export-ignore
+/docs/DESIGN.md -export-ignore
+/docs/SERVER_PROTOCOL.md -export-ignore
+/example -export-ignore
+/example/README.md -export-ignore
+/example/echo_server.py -export-ignore
+/example/receive_client.py -export-ignore
+/scripts -export-ignore
+/scripts/check_channel.sh -export-ignore
+/scripts/install-to-fs-source.sh -export-ignore
+/tests -export-ignore
+/tests/queue_test.c -export-ignore

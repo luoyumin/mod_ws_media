@@ -34,7 +34,7 @@ jobs:
 
     steps:
       - name: Install toolchain + FreeSWITCH headers
-        run: apk add --no-cache build-base pkgconf git freeswitch-dev openssl-dev
+        run: apk add --no-cache build-base pkgconf git freeswitch-dev openssl-dev libwebsockets-dev
 
       - uses: actions/checkout@v4
 
@@ -45,7 +45,20 @@ jobs:
           make print-config
 
       - name: Build
-        run: make
+        run: make && make test
+
+      - name: Build and test the release source archive
+        if: matrix.alpine == '3.22'
+        run: |
+          archive=$(mktemp -d)
+          git -c safe.directory="$PWD" archive --format=tar --output="$archive/source.tar" HEAD
+          mkdir "$archive/src"
+          tar -xf "$archive/source.tar" -C "$archive/src"
+          make -C "$archive/src"
+          make -C "$archive/src" test
+
+      - name: Check FreeSWITCH source installer
+        run: sh tests/test-source-install.sh
 
       - name: Check the module exports its FreeSWITCH interface
         run: |
@@ -76,8 +89,16 @@ jobs:
       - name: Install FreeSWITCH + OpenSSL
         run: brew install freeswitch openssl@3
 
-      - name: Point pkg-config at keg-only OpenSSL
-        run: echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Build the supported libwebsockets 4.3 release
+        run: |
+          git clone --depth 1 --branch v4.3.5 https://github.com/warmcat/libwebsockets.git "$RUNNER_TEMP/lws"
+          test "$(git -C "$RUNNER_TEMP/lws" rev-parse HEAD)" = ab9df9cfc39de7a49967f18387b6b76310947442
+          cmake -S "$RUNNER_TEMP/lws" -B "$RUNNER_TEMP/lws-build" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/lws-prefix" -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+            -DLWS_WITH_SYS_ASYNC_DNS=ON -DLWS_WITH_STATIC=OFF -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITH_LIBUV=OFF
+          cmake --build "$RUNNER_TEMP/lws-build" --parallel 3
+          cmake --install "$RUNNER_TEMP/lws-build"
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/lws-prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Show discovered configuration
         run: |
@@ -97,6 +118,27 @@ jobs:
           test -f mod_ws_media.so
           nm -gU mod_ws_media.so | grep -q mod_ws_media_module_interface
           nm -gU mod_ws_media.so | grep -q mod_ws_media_load
+
+      - name: Exercise media capture on FreeSWITCH 1.11
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ws-media-venv"
+          "$RUNNER_TEMP/ws-media-venv/bin/pip" install 'websockets>=14,<17'
+          FS_MODULES="$(dirname "$(find -L "$(brew --prefix freeswitch)" -name mod_loopback.so -print -quit)")"
+          test -f "$FS_MODULES/mod_loopback.so"
+          FS_MODULES="$FS_MODULES" OPENSSL="$(brew --prefix openssl@3)/bin/openssl" \
+            PYTHON="$RUNNER_TEMP/ws-media-venv/bin/python" SIP_MEDIA_TEST=1 sh tests/run-integration.sh
+
+      - name: FreeSWITCH integration logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-media-integration-logs
+          path: |
+            ${{ runner.temp }}/ws-media-integration.*/stdout.log
+            ${{ runner.temp }}/ws-media-integration.*/log/*.log
+          if-no-files-found: ignore
 
       - name: Staged install (no root paths touched)
         run: |
@@ -118,7 +160,7 @@ jobs:
 
     steps:
       - name: Install FreeSWITCH + toolchain
-        run: apk add --no-cache build-base pkgconf git freeswitch freeswitch-dev openssl-dev
+        run: apk add --no-cache build-base pkgconf git freeswitch freeswitch-dev openssl-dev libwebsockets-dev
 
       - uses: actions/checkout@v4
 
@@ -146,12 +188,23 @@ jobs:
       - name: Module is loaded and its interfaces are registered
         run: |
           fs_cli -x 'module_exists mod_ws_media' | grep -q true
-          fs_cli -x 'show api'         | grep -qw uuid_ws_media
-          fs_cli -x 'show application' | grep -qw ws_media_start
-          fs_cli -x 'show application' | grep -qw ws_media_stop
-          # Same claim, without going through the SQL scoreboard: calling the
-          # API with no arguments must reach our own usage string.
           fs_cli -x 'uuid_ws_media' | grep -q 'USAGE: uuid_ws_media'
+          # The SQL registry is populated asynchronously after the module loads.
+          # Check its actual contents even when fs_cli is already answering.
+          registry_ready() {
+            fs_cli -x 'show api' > /tmp/ws-media-apis
+            fs_cli -x 'show application' > /tmp/ws-media-apps
+            grep -qw uuid_ws_media /tmp/ws-media-apis &&
+              grep -qw ws_media /tmp/ws-media-apis &&
+              grep -qw ws_media_start /tmp/ws-media-apps &&
+              grep -qw ws_media_stop /tmp/ws-media-apps
+          }
+          for i in $(seq 1 10); do
+            if registry_ready; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/ws-media-apis /tmp/ws-media-apps
+          exit 1
 
       - name: Unload / reload cycle (exercises the shutdown path)
         run: |
@@ -176,4 +229,33 @@ jobs:
           path: |
             /tmp/fs.log
             /var/log/freeswitch/freeswitch.log
+          if-no-files-found: warn
+
+  media-integration:
+    name: media protocol and connection reuse · alpine 3.22
+    runs-on: ubuntu-latest
+    container: alpine:3.22
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - name: Install dependencies
+        run: apk add --no-cache build-base pkgconf git freeswitch freeswitch-dev openssl openssl-dev libwebsockets-dev python3 py3-pip
+      - uses: actions/checkout@v4
+      - name: Install Python test client
+        run: |
+          python3 -m venv /tmp/ws-media-venv
+          /tmp/ws-media-venv/bin/pip install 'websockets>=14,<17'
+      - name: Build and test isolated FreeSWITCH
+        run: |
+          make && make test
+          SIP_MEDIA_TEST=1 PYTHON=/tmp/ws-media-venv/bin/python sh tests/run-integration.sh
+      - name: Runtime logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-integration-logs
+          path: |
+            /tmp/ws-media-integration.*/stdout.log
+            /tmp/ws-media-integration.*/log/*.log
           if-no-files-found: warn

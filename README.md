@@ -7,20 +7,12 @@ service over a WebSocket** in real time. The audio is decoded **L16 PCM**, so th
 server never deals with the RTP codec. Built for real-time ASR / transcription,
 recording, and audio analytics.
 
-Self-contained WebSocket client (RFC 6455) on top of OpenSSL — **no
-libwebsockets, no gRPC, no extra runtime dependencies** beyond OpenSSL.
+In outbound mode the module connects to the service that consumes the audio.
+In server mode a trusted client connects to a WS or WSS listener, selects a
+live leg by UUID, and receives its audio. After capture ends, the client can
+use the same connection for another leg. Each connection exports one leg at a time.
 
-> **v1.2 — tap only.** This version captures/forks audio out; it is **completely
-> non-intrusive** (read-only, never modifies or injects audio into the call).
-> Injection and cross-leg routing are on the roadmap (see
-> [`docs/DESIGN.md`](docs/DESIGN.md), which states exactly what is implemented
-> and what is still design). Validated on live calls and under a soak test.
-
-> **Upgrading from v1.1.0 or earlier?** If you attach with `in=read` or
-> `in=write` (`in=read` is the default), those releases can leave the leg
-> unhangupable and stream fabricated filler audio. See
-> [`CHANGELOG.md`](CHANGELOG.md) for what was affected and why `in=stereo` /
-> `in=mixed` were not.
+See the [server protocol](docs/SERVER_PROTOCOL.md) and [module architecture](docs/DESIGN.md).
 
 ---
 
@@ -39,7 +31,7 @@ libwebsockets, no gRPC, no extra runtime dependencies** beyond OpenSSL.
     (peer)** — natural speaker separation
 - **Codec-agnostic** — media-bug audio is always decoded L16, so it works the
   same for PCMU/PCMA/G.722/Opus. Sample rate is the channel's native rate.
-- **Graceful degradation** — automatic reconnect, and a recoverable *bypass*
+- **Graceful degradation** — automatic reconnect in client mode, and a recoverable *bypass*
   mode (the call continues untouched when the backend is unreachable).
 - **TLS** (`wss://`) with optional certificate verification and SNI.
 - **Observability** — FreeSWITCH CUSTOM events for start/stop/connect/error.
@@ -47,7 +39,7 @@ libwebsockets, no gRPC, no extra runtime dependencies** beyond OpenSSL.
 ## How it works
 
 The module attaches a FreeSWITCH media bug (stream tap) to the leg. In the
-`READ` callback it pulls decoded, already-synchronized L16 frames via
+`READ` callback (`WRITE` for a write-only tap) it pulls decoded, already-synchronized L16 frames via
 `switch_core_media_bug_read` and streams them to the WebSocket server. Direction
 semantics (fixed by FreeSWITCH, verified by live test):
 
@@ -59,9 +51,11 @@ Routing is intentionally kept out of the module: it is a faithful per-leg pipe.
 
 ## Requirements
 
-- FreeSWITCH **1.10.x** (headers to build against).
+- FreeSWITCH development headers matching the runtime (tested with 1.10.x and 1.11.4).
 - OpenSSL (libssl + libcrypto).
-- A C compiler + `make`; `pkg-config` recommended.
+- libwebsockets **4.3.x** development headers/library, built with client, server
+  and OpenSSL support; async DNS is recommended (see architecture limitations).
+- A C compiler, `make` and `pkg-config`.
 
 The channel must have a **real media path** — the media bug cannot attach to a
 channel in `bypass_media`/`proxy_media` mode or one that is only `park`ed. Use
@@ -93,13 +87,17 @@ make
 ### In-tree, like the bundled modules
 
 ```bash
-cp -r mod_ws_media <freeswitch-src>/src/mod/applications/mod_ws_media
-echo "applications/mod_ws_media" >> <freeswitch-src>/modules.conf
-cd <freeswitch-src> && make
-# or: cd src/mod/applications/mod_ws_media && make && make install
+scripts/install-to-fs-source.sh /path/to/freeswitch
+cd /path/to/freeswitch
+# Configure and build FreeSWITCH as usual. On an already built tree:
+make mod_ws_media
+sudo make mod_ws_media-install
 ```
 
-`Makefile.am` is the in-tree build file; the plain `Makefile` is out-of-tree.
+The script registers the module in `modules.conf` and copies its sources,
+Makefile and sample configuration. The build uses the configured FreeSWITCH
+tree's headers and installation paths. OpenSSL and libwebsockets development
+files must be discoverable via pkg-config.
 
 ## Load
 
@@ -145,8 +143,8 @@ uuid_ws_media <uuid> stats
 ```
 
 `stats` prints the live counters for that leg. `frames_dropped` is the one to
-watch: it only grows when the send buffer is already at `max-queue-size`, i.e.
-when the peer or the network cannot keep up with the capture.
+watch: it grows when queued audio must be trimmed or a captured frame cannot
+fit the configured queue. It counts drop operations, not exact lost 20ms frames.
 
 ```
 state          : connected        # connected | reconnecting | bypass
@@ -155,7 +153,8 @@ retry_count    : 0
 frames_sent    : 2100
 frames_dropped : 0
 bytes_sent     : 33600000
-queued_bytes   : 640 / 8192
+queued_bytes   : 640
+max_queue_size : 8192
 ```
 
 ### Channel variables (dialplan-friendly)
@@ -179,11 +178,10 @@ uuid_ws_media <uuid> start
 | `call_id=…` | `ws_media_call_id` | Your business id (into the `start` frame) | the leg's FS uuid |
 | — | `ws_media_meta` | Arbitrary JSON passed through to the server | `{}` |
 
-## Wire protocol
+## Outbound wire protocol
 
-On connect the module sends one JSON **text** frame, then streams **binary** L16
-PCM. (Full/target protocol incl. injection is specified in
-[`docs/DESIGN.md`](docs/DESIGN.md).)
+On connect the module sends a JSON **text** frame describing the capture, then
+streams **binary** L16 PCM.
 
 ```json
 {
@@ -204,16 +202,18 @@ PCM. (Full/target protocol incl. injection is specified in
 }
 ```
 
-On teardown the module sends a matching `stop` frame and then a WebSocket
+In outbound mode the module ends a capture with a matching `stop` and then a WebSocket
 **Close** frame with status `1000`:
 
 ```json
 { "event": "stop", "version": "1", "call_id": "abc123", "leg_uuid": "…", "reason": "call_ended" }
 ```
 
-Treat these two as the only "the call really ended" signal: a connection that
-drops without them (status `1006`) means FreeSWITCH died or the network broke, so
-whatever you were accumulating for that `call_id` is **incomplete**. A server may
+A normal stop ends this export. Outbound mode retains `call_ended` for both
+hangup and an explicit FreeSWITCH stop. A media format change ends the export
+with `media_format_changed`. An application can start a new export for the
+still-live leg. An abrupt loss of the connection leaves the capture incomplete.
+A server may
 also close first — send a Close frame and the module will echo it, stop sending,
 and stay off that backend for `bypass-recovery-interval` seconds, which is how
 you drain a backend for redeployment.
@@ -239,7 +239,7 @@ Every event carries `Unique-ID`, `Call-ID`, and the counters `Frames-Sent`,
 polling: on `stop` they are the final tally, and on `disconnected` they say how
 much got through before the drop.
 
-## Configuration (`autoload_configs/ws_media.conf.xml` — defaults only)
+## Configuration (`autoload_configs/ws_media.conf.xml`)
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -250,25 +250,58 @@ much got through before the drop.
 | `ws-query-params` | – | Extra query string on the handshake URL |
 | `max-queue-size` | `8192` | Per-buffer byte cap before dropping oldest |
 | `drop-threshold` | `4096` | Target size to trim back to when dropping |
-| `reconnect-interval` | `5` | Seconds between reconnects (and socket I/O timeout) |
+| `reconnect-interval` | `5` | Seconds between client retries (also client connect timeout) |
 | `max-retry-count` | `3` | Reconnect attempts before bypass |
 | `bypass-recovery-interval` | `30` | Seconds in bypass before retrying (`0` = never) |
 
 Per-call values (URL, capture mode, role, call_id, metadata) come from the
 command / channel variables above and override these defaults.
 
-## Roadmap
+### Choosing a PCM queue size
 
-- **v1.x — fork only** (this line): `v1.0` tap (read/write/mixed/stereo) ✅;
-  `v1.1` graceful teardown ✅; `v1.2` capture/teardown correctness + `stats` ✅;
-  optional capture resampling (default native) — planned, low priority.
-- **v2.x — injection & routing**: inject the server's processed audio back into
-  a chosen leg (same-leg, then cross-leg / cross-call). Enables real-time
-  translation, prompts, agent whisper.
-- **v3.x**: pause/resume, framed media header, auth extensions (Bearer/mTLS),
-  multiplexing, optional gRPC transport.
+For **real-time monitoring**, keep the default 8 KiB per leg
+(`max-queue-size=8192`, `drop-threshold=4096`). When delivery stalls, the
+smaller queue starts discarding older audio sooner. At 16 kHz stereo, 8 KiB
+holds 128 ms of 16-bit PCM. At 48 kHz stereo it holds about 43 ms. These
+durations describe how much audio can accumulate while writes are stalled.
 
-Design and target protocol: [`docs/DESIGN.md`](docs/DESIGN.md).
+For **transcription that prioritizes completeness** and can tolerate later
+delivery, use a 32 KiB queue. Set both values in the module's `<settings>`
+section. They apply to every leg captured by that module instance.
+
+```xml
+<param name="max-queue-size" value="32768"/>
+<param name="drop-threshold" value="16384"/>
+```
+
+In two 30-second tests with 64 concurrent 16 kHz stereo WSS streams,
+150 ms RTT, 15 ms one-way jitter and 2% random loss per direction, the 32 KiB queue reduced missing audio by 45–49% relative to
+8 KiB. Capture-to-client P99 latency increased by 359–454 ms, and both
+runs still had audio gaps.
+
+## Inbound server mode
+
+Listeners are disabled by default. Set `server-ws-port` and/or `server-wss-port`
+to distinct ports, set `server-auth-token`, and configure the listen address.
+WSS additionally requires `server-cert-file` (PEM chain) and `server-key-file`.
+The default bind address is loopback. Use WS only on a trusted network or behind
+a TLS proxy. Neither listener shares the existing FreeSWITCH 7443 socket.
+
+Connect with subprotocol `ws-media-v1` and header `Authorization: Bearer <token>`.
+After `ready`, send `{"action":"start","id":"1","leg_uuid":"...","in":"stereo"}`.
+The module sends `start`, binary PCM, then `stop`. In server mode **stop leaves
+the connection open**; wait for stop before binding the next leg.
+
+```text
+ws_media connections
+ws_media stats <connection_id>
+ws_media close <connection_id>
+uuid_ws_media <uuid> stop
+uuid_ws_media <uuid> stats
+```
+
+See [SERVER_PROTOCOL.md](docs/SERVER_PROTOCOL.md) for authentication, responses,
+errors, cleanup and the example client.
 
 ## License
 
