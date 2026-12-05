@@ -188,12 +188,23 @@ jobs:
       - name: Module is loaded and its interfaces are registered
         run: |
           fs_cli -x 'module_exists mod_ws_media' | grep -q true
-          fs_cli -x 'show api'         | grep -qw uuid_ws_media
-          fs_cli -x 'show application' | grep -qw ws_media_start
-          fs_cli -x 'show application' | grep -qw ws_media_stop
-          # Same claim, without going through the SQL scoreboard: calling the
-          # API with no arguments must reach our own usage string.
           fs_cli -x 'uuid_ws_media' | grep -q 'USAGE: uuid_ws_media'
+          # The SQL registry is populated asynchronously after the module loads.
+          # Check its actual contents even when fs_cli is already answering.
+          registry_ready() {
+            fs_cli -x 'show api' > /tmp/ws-media-apis
+            fs_cli -x 'show application' > /tmp/ws-media-apps
+            grep -qw uuid_ws_media /tmp/ws-media-apis &&
+              grep -qw ws_media /tmp/ws-media-apis &&
+              grep -qw ws_media_start /tmp/ws-media-apps &&
+              grep -qw ws_media_stop /tmp/ws-media-apps
+          }
+          for i in $(seq 1 10); do
+            if registry_ready; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/ws-media-apis /tmp/ws-media-apps
+          exit 1
 
       - name: Unload / reload cycle (exercises the shutdown path)
         run: |
