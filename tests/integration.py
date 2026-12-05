@@ -161,6 +161,12 @@ def audio(w, duration=.35):
     return data
 
 
+def rtp_media_packets(u, mode):
+    direction = 'out' if mode == 'write' else 'in'
+    check('+OK' in api(f'uuid_set_media_stats {u}'), 'refresh RTP counters')
+    return int(api(f'uuid_getvar {u} rtp_audio_{direction}_media_packet_count'))
+
+
 def active_tone_seconds(pcm, fmt):
     bytes_per_second = 2 * fmt['channels'] * fmt['sample_rate']
     packet_bytes = bytes_per_second * fmt['ptime'] // 1000
@@ -223,8 +229,7 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
             eventually(lambda: any('media-test' in line and 'RUNNING' in line
                                    for line in api('sofia status').splitlines()), timeout=10)
             from pause_latency import check_cadence
-            for _ in range(3):
-                asyncio.run(check_cadence(a, api, tmp))
+            asyncio.run(check_cadence(a, api, tmp))
 
         # Reject before any leg allocation.
         target = urllib.parse.urlparse(a.ws_url)
@@ -504,6 +509,9 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
         check(time.monotonic()-t < 2, 'hangup stalled in connect/backoff')
         eventually(lambda: json.loads(api('ws_media connections')) == [])
         if a.sip_port:
+            # Repeat the marked probe after connection and call churn.
+            for _ in range(2):
+                asyncio.run(check_cadence(a, api, tmp))
             for codec, rate, ptime, channels in [('PCMU', 8000, 30, 1), ('PCMU', 8000, 20, 1),
                                                   ('L16', 16000, 20, 1),
                                                   ('L16', 48000, 10, 1), ('L16', 16000, 20, 2)]:
@@ -522,10 +530,14 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                         fmt = event(w, 'start')['media_format']
                         check((fmt['sample_rate'], fmt['ptime'], fmt['channels']) == (rate, ptime, tracks), fmt)
                         audio(w, .2)  # allow RTP and playback to settle
-                        data = audio(w, .5)
+                        before = rtp_media_packets(u, mode)
+                        data = audio(w, 1)
+                        packets = rtp_media_packets(u, mode) - before
                         samples = struct.unpack('<' + 'h' * (len(data)//2), data)
                         seconds = len(data) / (rate * 2 * tracks)
-                        check(.3 < seconds < .8, (prefs, seconds))
+                        rtp_seconds = packets * ptime / 1000
+                        check(packets > 0 and abs(seconds - rtp_seconds) <= max(.1, .25 * rtp_seconds),
+                              (prefs, mode, 'PCM seconds', seconds, 'RTP seconds', rtp_seconds))
                         for offset in range(tracks):
                             track = samples[offset::tracks]
                             read = tone_amplitude(track, rate, 660)

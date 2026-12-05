@@ -261,7 +261,9 @@ command / channel variables above and override these defaults.
 
 For **real-time monitoring**, keep the default 8 KiB per leg
 (`max-queue-size=8192`, `drop-threshold=4096`). When delivery stalls, the
-smaller queue starts discarding older audio sooner.
+smaller queue starts discarding older audio sooner. At 16 kHz stereo, 8 KiB
+holds 128 ms of 16-bit PCM. At 48 kHz stereo it holds about 43 ms. These
+durations describe how much audio can accumulate while writes are stalled.
 
 For **transcription that prioritizes completeness** and can tolerate later
 delivery, use a 32 KiB queue. Set both values in the module's `<settings>`
