@@ -243,7 +243,7 @@ Every event carries `Unique-ID`, `Call-ID`, and the counters `Frames-Sent`,
 polling: on `stop` they are the final tally, and on `disconnected` they say how
 much got through before the drop.
 
-## Configuration (`autoload_configs/ws_media.conf.xml` — defaults only)
+## Configuration (`autoload_configs/ws_media.conf.xml`)
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -260,6 +260,26 @@ much got through before the drop.
 
 Per-call values (URL, capture mode, role, call_id, metadata) come from the
 command / channel variables above and override these defaults.
+
+### Choosing a PCM queue size
+
+For **real-time monitoring**, keep the default 8 KiB per leg
+(`max-queue-size=8192`, `drop-threshold=4096`). When delivery stalls, the
+smaller queue starts discarding older audio sooner.
+
+For **transcription that prioritizes completeness** and can tolerate later
+delivery, use a 32 KiB queue. Set both values in the module's `<settings>`
+section. They apply to every leg captured by that module instance.
+
+```xml
+<param name="max-queue-size" value="32768"/>
+<param name="drop-threshold" value="16384"/>
+```
+
+In two 64-stream WSS tests at 150 ms RTT and 2% random packet loss per
+direction, the 32 KiB queue reduced missing audio by 45–49% relative to
+8 KiB. Capture-to-client P99 latency increased by 359–454 ms, and both
+runs still had audio gaps. [Queue comparison and test conditions](docs/VALIDATION.md#comparing-the-8-kib-and-32-kib-pcm-queues).
 
 ## Inbound server mode
 

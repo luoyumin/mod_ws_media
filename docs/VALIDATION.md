@@ -198,6 +198,63 @@ The ordinary module build then passed the SIP/WS/WSS integration suite
 capture-window accounting controls also passed.
 Reproduce with the [weak-network runner](../tests/README.md#capture-to-client-latency-under-impaired-wss).
 
+#### Comparing the 8 KiB and 32 KiB PCM queues
+
+The 32 KiB runs used the same 64 continuously reading WSS clients, six-vCPU VM,
+16 kHz stereo PCM and 30-second window as the 8 KiB results above. The queue
+cap and trim target changed together from 8192/4096 to 32768/16384 bytes.
+Each profile used the same per-direction netem options and seeds as its reference.
+All 64 live subscriptions reported the requested queue capacity.
+The module and benchmark sources were from `5ecb538`.
+
+The following deltas subtract the earlier 8 KiB result from the new 32 KiB
+result. A positive latency delta means later delivery. Saved audio is the
+reduction in missing duration, summed across all legs.
+
+| Run | Missing audio 8 → 32 KiB (s) | Audio saved (s) | 32 KiB P95 (Δ ms) | 32 KiB P99 (Δ ms) | Legs with gaps 8 → 32 KiB | Worst leg P99 8 → 32 KiB (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| clean | 0.000 → 0.000 | 0.000 | 11.20 (+0.04) | 12.23 (+0.30) | 0 → 0 | 13.01 → 12.91 |
+| metro | 0.000 → 0.000 | 0.000 | 20.32 (-0.05) | 21.52 (-0.02) | 0 → 0 | 21.84 → 21.76 |
+| wan | 0.000 → 0.000 | 0.000 | 54.18 (+0.08) | 56.40 (+0.02) | 0 → 0 | 56.89 → 56.85 |
+| lossy | 0.168 → 0.000 | 0.168 | 70.55 (+0.70) | 148.37 (+3.75) | 2 → 0 | 530.84 → 791.89 |
+| severe | 71.572 → 31.636 | 39.936 | 946.33 (+301.89) | 1329.64 (+315.35) | 58 → 37 | 1767.57 → 2184.46 |
+| severe-repeat | 70.476 → 40.880 | 29.596 | 976.05 (+279.61) | 1511.01 (+493.67) | 61 → 33 | 2082.93 → 3020.19 |
+
+For the three lossy runs, an additional 8 KiB control ran on the same VM
+boot as the 32 KiB case. Runs were serial. The order of the two sizes was
+reversed between the two severe seeds. Identical seeds configure the same
+impairment process, while TCP timing changes which packets it affects.
+
+| Run | Fresh 8 KiB loss (s) | Audio saved by 32 KiB (s) | Relative loss reduction | Fresh 8 KiB P95 / P99 (ms) | 32 KiB ΔP95 / ΔP99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lossy | 0.000 | 0.000 | n/a | 72.11 / 150.03 | -1.56 / -1.66 |
+| severe | 62.148 | 30.512 | 49.10% | 672.90 / 970.42 | +273.43 / +359.22 |
+| severe-repeat | 74.300 | 33.420 | 44.98% | 753.04 / 1056.75 | +223.01 / +454.26 |
+
+Keep the release default at 8192/4096 bytes for real-time subscriptions.
+The loss-free profiles delivered complete captured audio at both settings.
+In the lossy 80 ms profile, the fresh 8 KiB control and 32 KiB run both
+delivered all captured samples. The earlier 8 KiB run had lost 168 ms.
+
+In the two severe runs, 1.65% and 2.13% of captured audio was still
+missing with 32 KiB. The worst single leg's P99 reached 3.02 s.
+
+For deployments that prioritize transcription completeness and can accept
+later delivery, 32768/16384 bytes is a useful override. Under severe loss
+the larger queue preserved more audio, but gaps remained and the received
+audio had a longer latency tail. Percentiles include only delivered samples.
+The 32 KiB queue can deliver older audio that the smaller queue discards.
+
+At this PCM rate, the two caps hold 128 ms and 512 ms of audio respectively.
+They bound module queue capacity. Actual delivery delay also includes TCP
+and client buffering. At 8 kHz mono, the same caps hold 512 ms and 2.048 s.
+Increasing the cap allocates an additional 24 KiB per active leg, or 1.5 MiB
+across 64 active legs.
+
+To reproduce the 32 KiB series, set `LOAD_QUEUE_BYTES=32768` for each of the
+five profiles in the weak-network runner. Repeat `severe` with
+`WEAKNET_SEED=5300`. Set `LOAD_QUEUE_BYTES=8192` for a matching control.
+
 ## Pre-merge verification — 2026-12-05
 
 The release checks below used isolated instances and synthetic audio.
