@@ -5,8 +5,9 @@ Creates only its own loopback legs. --unload-test reloads the module, so never
 point this suite at production. See tests/README.md.
 """
 import argparse
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import json
 import math
 import queue
@@ -17,6 +18,7 @@ import base64
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,6 +26,7 @@ import uuid
 import wave
 from pathlib import Path
 
+from websockets.asyncio.client import connect as async_connect
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -81,7 +84,10 @@ def leg():
     last_originate = time.monotonic()
     u = str(uuid.uuid4())
     legs.add(u)
-    r = api(f'originate {{origination_uuid={u},originate_timeout=3,loopback_bowout=false}}loopback/app=playback:{tone} &echo()')
+    # Independently clock playback on both ends. Echo can only return frames
+    # that have already arrived from the other end of the loopback.
+    r = api(f'originate {{origination_uuid={u},originate_timeout=3,loopback_bowout=false,'
+            f'timer_name=soft,loopback_export=timer_name}}loopback/app=playback:{tone} &playback({tone})')
     check(r.startswith('+OK'), r)
     legs.add(u)
     return u
@@ -92,12 +98,39 @@ def kill(u):
     legs.discard(u)
 
 
+class WssTestClient:
+    """Drive TLS reads and writes on one event loop from the synchronous test cases."""
+    def __init__(self, url, **options):
+        async def open_socket():
+            return await async_connect(url, **options)
+
+        self.ws = tls_loop.run_until_complete(open_socket())
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        tls_loop.run_until_complete(self.ws.close())
+
+    def recv(self, timeout):
+        return tls_loop.run_until_complete(asyncio.wait_for(self.ws.recv(), timeout))
+
+    def send(self, message):
+        tls_loop.run_until_complete(self.ws.send(message))
+
+    def check_pong(self):
+        pong = tls_loop.run_until_complete(self.ws.ping())
+        tls_loop.run_until_complete(asyncio.wait_for(pong, 2))
+
+
 def ws_open(url=None, token=None, **options):
     url = url or a.ws_url
-    extra = {'ssl': ssl.create_default_context(cafile=a.ca)} if url.startswith('wss:') else {}
-    w = connect(url, subprotocols=['ws-media-v1'],
-                additional_headers={'Authorization': f'Bearer {token or a.token}'},
-                open_timeout=8, close_timeout=2, **extra, **options)
+    options.update(subprotocols=['ws-media-v1'], additional_headers={'Authorization': f'Bearer {token or a.token}'},
+                   open_timeout=8, close_timeout=2)
+    if url.startswith('wss:'):
+        w = WssTestClient(url, ssl=ssl.create_default_context(cafile=a.ca), **options)
+    else:
+        w = connect(url, **options)
     ready = json.loads(w.recv(timeout=3))
     check(ready['event'] == 'ready', ready)
     return w, ready['connection_id']
@@ -145,11 +178,11 @@ def quiet(w):
     try:
         v = w.recv(timeout=.08)
         raise AssertionError(f'data after stop: {v!r}')
-    except TimeoutError:
+    except (TimeoutError, asyncio.TimeoutError):
         pass
 
 
-with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
+with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asyncio.new_event_loop()) as tls_loop:
     tone = Path(tmp) / 'tone.wav'
     with wave.open(str(tone), 'wb') as f:
         f.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
@@ -224,7 +257,7 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
             for _ in range(16):
                 probe, _ = ws_open(a.wss_url)
                 with probe:
-                    check(probe.ping().wait(2), 'fresh WSS connection missed Pong')
+                    probe.check_pong()
 
         for url in filter(None, [a.ws_url, a.wss_url]):
             w, cid = ws_open(url)
@@ -236,7 +269,7 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                     start = event(w, 'start')
                     check(start['capture']['mode'] == mode, start)
                     check(start['call_id'] == 'business"id', start)
-                    audio(w, .5)  # let loopback playback and echo settle
+                    audio(w, .5)  # let both playback timers settle
                     started = time.monotonic()
                     data = audio(w, 1.5)
                     elapsed = time.monotonic() - started
@@ -259,7 +292,8 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                         request(other, 'start', u)
                         check(event(other, 'error')['code'] == 'leg_busy', 'leg exclusivity')
                     request(w, 'stats', u)
-                    check(event(w, 'stats')['frames_sent'] > 0, 'stats')
+                    stats = event(w, 'stats')
+                    check(stats['frames_sent'] > 0 and stats['frames_dropped'] == 0, stats)
                     if mode in ('read', 'mixed'):
                         if mode == 'read':
                             check(api(f'uuid_ws_media {u} stop') == '+OK', 'admin stop')
@@ -294,6 +328,25 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                     raise AssertionError('close did not close')
                 except ConnectionClosed as e:
                     check(e.rcvd is not None and e.rcvd.code == 1000, e)
+        if a.wss_url:
+            # Exercise the published command line, certificate verification,
+            # timed stops and the WAV header for each successive leg.
+            example_legs = [leg(), leg()]
+            output = Path(tmp) / 'example'
+            example = Path(__file__).resolve().parents[1] / 'example' / 'receive_client.py'
+            args = [sys.executable, str(example), a.wss_url, *example_legs, '--seconds', '.5',
+                    '--capture', 'stereo', '--output', str(output)]
+            if a.ca:
+                args.extend(['--ca', a.ca])
+            subprocess.run(args, env={**os.environ, 'WS_MEDIA_TOKEN': a.token}, check=True, timeout=15)
+            for index, u in enumerate(example_legs):
+                with wave.open(str(output / f'{index}-' / 'audio.wav'), 'rb') as wav:
+                    check((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (2, 2, 8000),
+                          wav.getparams())
+                    check(wav.getnframes() > 800, wav.getparams())
+                check(api(f'uuid_exists {u}') == 'true', 'example hung up the leg')
+                kill(u)
+            print('PASS WSS example recording two live legs')
         # Only the effective source is validated. A bad fallback must still
         # be reported when the caller doesn't override it.
         w, _ = ws_open()
