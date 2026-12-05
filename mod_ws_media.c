@@ -91,13 +91,18 @@ char *wm_execute(const char *cmd, int connection_api)
             if (!strcmp(s->uuid, argv[0]))
                 break;
         if (!strcmp(argv[1], "start")) {
-            const char *err = wm_attach(argv[0], argc - 2, argv + 2, NULL, NULL, &s);
-            out = err ? format_error(err) : strdup("+OK\n");
+            size_t required_queue_bytes;
+            const char *err = wm_attach(argv[0], argc - 2, argv + 2, NULL, NULL, &s, &required_queue_bytes);
+            if (required_queue_bytes)
+                out = switch_mprintf("-ERR %s required_queue_bytes=%lu\n", err,
+                                     (unsigned long)required_queue_bytes);
+            else
+                out = err ? format_error(err) : strdup("+OK\n");
         } else if (!strcmp(argv[1], "stop") && argc == 2) {
             if (!s || wm_stream_closed(s))
                 out = format_error("not_running");
             else {
-                wm_stop(s, "call_ended");
+                wm_stop(s, s->server ? "admin_stop" : "call_ended");
                 out = strdup("+OK\n");
             }
         } else if (!strcmp(argv[1], "stats") && argc == 2) {

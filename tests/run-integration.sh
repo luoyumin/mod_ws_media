@@ -7,6 +7,8 @@ fs_cli=${FS_CLI:-fs_cli}
 fs_modules=${FS_MODULES:-$(pkg-config --variable=modulesdir freeswitch)}
 python=${PYTHON:-python3}
 sip_media_test=${SIP_MEDIA_TEST:-0}
+load_legs=${LOAD_LEGS:-0}
+if [ "$load_legs" != 0 ]; then sip_media_test=1; fi
 openssl=${OPENSSL:-openssl}
 run=$(mktemp -d "${TMPDIR:-/tmp}/ws-media-integration.XXXXXX")
 fs_pid=
@@ -34,7 +36,7 @@ cp "${MODULE_PATH:-$repo/mod_ws_media.so}" "$run/mod/mod_ws_media.so"
 "$openssl" req -x509 -newkey rsa:2048 -nodes -keyout "$run/certs/server.key" \
  -out "$run/certs/server.crt" -days 2 -subj /CN=localhost \
  -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >"$run/certs/generate.log" 2>&1
-"$python" - "$repo" "$run" "$sip_media_test" <<'PY'
+"$python" - "$repo" "$run" "$sip_media_test" "$load_legs" "${LOAD_SECONDS:-30}" "${LOAD_QUEUE_BYTES:-8192}" <<'PY'
 from pathlib import Path
 import sys
 repo, run = map(Path, sys.argv[1:3])
@@ -55,6 +57,17 @@ x = x.replace('<X-PRE-PROCESS cmd="include" data="autoload_configs/ws_media.conf
  <param name="reconnect-interval" value="1"/>
  <param name="bypass-recovery-interval" value="2"/>
 </settings></configuration>''')
+load_legs, seconds = map(int, sys.argv[4:6])
+if load_legs:
+    if not 2 <= load_legs <= 128 or seconds < 2:
+        raise ValueError("tone fixture supports 2..128 legs and at least two seconds per round")
+    queue_bytes = int(sys.argv[6])
+    x = x.replace('<param name="max-connections"', f'<param name="max-queue-size" value="{queue_bytes}"/>'
+                  f'<param name="drop-threshold" value="{queue_bytes // 2}"/><param name="max-connections"')
+    x = x.replace('max-connections" value="4"', f'max-connections" value="{load_legs}"')
+    x = x.replace('max-sessions" value="20"', f'max-sessions" value="{4 * load_legs}"')
+    x = x.replace('sessions-per-second" value="100"', f'sessions-per-second" value="{max(100, 4 * load_legs)}"')
+    x = x.replace('rtp-end-port" value="26100"', f'rtp-end-port" value="{26000 + 8 * load_legs}"')
 if sys.argv[3] == '1':
     import socket
     # A single loopback-only profile originates a SIP call to its own tone extension.
@@ -76,10 +89,12 @@ if sys.argv[3] == '1':
         <action application="answer"/><action application="set" data="timer_name=soft"/>
         <action application="playback" data="tone_stream://%(30000,0,660)"/>
       </condition></extension></context></section></document>''')
+if load_legs:
+    x = x.replace('%(30000,0,660)', f'%({(seconds * 2 + 120) * 1000},0,660)')
 (run/'conf/freeswitch.xml').write_text(x)
 PY
 # The legacy exporter must dial its configured peer even in a proxied shell.
-http_proxy=http://127.0.0.1:1 socks_proxy=127.0.0.1:1 "$fs_bin" -nf -np -nonat -nocal -conf "$run/conf" -log "$run/log" -run "$run/run" \
+http_proxy=http://127.0.0.1:1 socks_proxy=127.0.0.1:1 "$fs_bin" -nc -nf -np -nonat -nocal -conf "$run/conf" -log "$run/log" -run "$run/run" \
  -db "$run/db" -mod "$run/mod" -temp "$run/tmp" -certs "$run/certs" >"$run/stdout.log" 2>&1 &
 fs_pid=$!
 n=0
@@ -91,6 +106,6 @@ set --
 if [ "$sip_media_test" = 1 ]; then
  set -- --sip-port "$(cat "$run/sip-port")"
 fi
-"$python" "$repo/tests/integration.py" "$@" --fs-cli "$fs_cli" --esl-password IntegrationOnly \
+"$python" "$repo/tests/integration.py" "$@" --load-legs "$load_legs" --load-seconds "${LOAD_SECONDS:-30}" --fs-cli "$fs_cli" --esl-password IntegrationOnly \
  --token integration-test-token --wss-url wss://localhost:18443/media \
  --runtime-config "$run/conf/freeswitch.xml" --ca "$run/certs/server.crt" --server-key "$run/certs/server.key" --cycles "${CYCLES:-30}" --unload-test --test-listener-limits

@@ -5,6 +5,13 @@ Notable changes per release. Releases before v1.2.0 are described in the
 
 ## Unreleased
 
+- A change in decoded sample rate or packet duration ends the current export
+  with `media_format_changed`. A fresh start advertises the negotiated format.
+- Start reports `queue_too_small` and the required PCM bytes when a single
+  export frame exceeds the queue capacity.
+- On an inbound connection, stopping capture from FreeSWITCH reports
+  `admin_stop`. A hangup reports `call_ended`.
+
 - Explicit capture and destination arguments override stale channel defaults.
 - Native stereo legs retain the advertised audio duration and track layout.
   Each direction is downmixed before export.

@@ -39,6 +39,8 @@ p.add_argument('--server-key', help='Test-only TLS key for a legacy peer')
 p.add_argument('--token', required=True)
 p.add_argument('--test-listener-limits', action='store_true', help='Runner has max-connections=4 and handshake-timeout=3')
 p.add_argument('--sip-port', type=int, help='Runner-owned Sofia tone profile')
+p.add_argument('--load-legs', type=int, default=0, help='Run two concurrent SIP media rounds on an isolated runner')
+p.add_argument('--load-seconds', type=int, default=30)
 p.add_argument('--cycles', type=int, default=30)
 p.add_argument('--unload-test', action='store_true')
 p.add_argument('--runtime-config', type=Path, help='Runner-owned isolated XML for failure tests')
@@ -153,6 +155,16 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                              for n in range(8000)) * 120)
     try:
         check(api('module_exists mod_ws_media') == 'true', 'module not loaded')
+        if a.load_legs:
+            from concurrent_media import run
+            call_ids = [str(uuid.uuid4()) for _ in range(a.load_legs)]
+            legs.update(call_ids)
+            run(a, api, call_ids)
+            for u in call_ids:
+                check('not_running' in api(f'uuid_ws_media {u} stats'), 'binding survived close')
+                kill(u)
+            print('PASS all connections and bindings released', flush=True)
+            raise SystemExit(0)
         # Reject before any leg allocation.
         target = urllib.parse.urlparse(a.ws_url)
         def upgrade_status(path, protocol, token):
@@ -229,8 +241,16 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                     request(w, 'stats', u)
                     check(event(w, 'stats')['frames_sent'] > 0, 'stats')
                     if mode in ('read', 'mixed'):
+                        if mode == 'read':
+                            check(api(f'uuid_ws_media {u} stop') == '+OK', 'admin stop')
+                            stopped = event(w, 'stop')
+                            check(stopped['reason'] == 'admin_stop' and 'id' not in stopped, stopped)
+                            request(w, 'start', u)
+                            event(w, 'start')
+                            check(isinstance(w.recv(timeout=2), bytes), 'admin stop prevented reuse')
                         request(w, 'stop', u, 'stop')
-                        check(event(w, 'stop')['id'] == 'stop', 'correlation')
+                        stopped = event(w, 'stop')
+                        check((stopped['id'], stopped['reason']) == ('stop', 'requested'), stopped)
                         check(api(f'uuid_exists {u}') == 'true', 'stop hung up call')
                         kill(u)
                     else:
@@ -302,7 +322,10 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                     m = messages.get(timeout=4)
                     if isinstance(m, tuple):
                         check(got_stop and m[1] == 1000, m); break
-                    if isinstance(m, str): got_stop |= json.loads(m)['event'] == 'stop'
+                    if isinstance(m, str):
+                        stopped = json.loads(m)
+                        check(stopped['event'] == 'stop' and stopped['reason'] == 'call_ended', stopped)
+                        got_stop = True
                 kill(u)
             server.shutdown(); th.join(timeout=3)
         print('PASS legacy client modes and graceful close')
@@ -369,7 +392,8 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
         if a.sip_port:
             eventually(lambda: any('media-test' in line and 'RUNNING' in line
                                    for line in api('sofia status').splitlines()), timeout=10)
-            for codec, rate, ptime, channels in [('PCMU', 8000, 30, 1), ('L16', 16000, 20, 1),
+            for codec, rate, ptime, channels in [('PCMU', 8000, 30, 1), ('PCMU', 8000, 20, 1),
+                                                  ('L16', 16000, 20, 1),
                                                   ('L16', 48000, 10, 1), ('L16', 16000, 20, 2)]:
                 u = str(uuid.uuid4()); legs.add(u)
                 prefs = f'{codec}@{rate}h@{ptime}i@{channels}c'
@@ -401,6 +425,42 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                             else:
                                 check(min(read, write) > 500, (prefs, mode, read, write))
                         request(w, 'stop', u); event(w, 'stop')
+                    if codec == 'PCMU' and ptime == 20:
+                        request(w, 'start', u, **{'in': 'read'})
+                        fmt = event(w, 'start')['media_format']
+                        check(fmt['sample_rate'] == 8000, fmt)
+                        audio(w, .2)
+                        check('+OK' in api(f'uuid_media_reneg {u} =L16@16000h@20i'), 'SIP re-INVITE')
+                        # Check every complete 20 ms of the old segment. A leaked
+                        # 16 kHz 660 Hz tone would decode at 330 Hz under this start.
+                        tail = bytearray()
+                        deadline = time.monotonic() + 5
+                        while True:
+                            msg = w.recv(timeout=max(.01, deadline - time.monotonic()))
+                            if isinstance(msg, str):
+                                stopped = json.loads(msg)
+                                break
+                            tail.extend(msg)
+                            check(time.monotonic() < deadline, 'old segment never stopped')
+                        check(stopped['event'] == 'stop' and stopped['reason'] == 'media_format_changed'
+                              and stopped['leg_uuid'] == u and 'id' not in stopped, stopped)
+                        for offset in range(0, len(tail) - 319, 320):
+                            samples = struct.unpack_from('<160h', tail, offset)
+                            if max(samples) - min(samples) > 4000:
+                                crossings = sum(x <= 0 < y for x, y in zip(samples, samples[1:]))
+                                check(9 <= crossings <= 17, ('unexpected old-segment tone', crossings))
+                        quiet(w)
+                        request(w, 'start', u, **{'in': 'read'})
+                        fmt = event(w, 'start')['media_format']
+                        negotiated_ptime = int(api(f'uuid_getvar {u} rtp_use_codec_ptime'))
+                        check((fmt['sample_rate'], fmt['ptime']) == (16000, negotiated_ptime), fmt)
+                        audio(w, .2)
+                        data = audio(w, .4)
+                        samples = struct.unpack('<' + 'h' * (len(data)//2), data)
+                        check(tone_amplitude(samples, 16000, 660) > 500, 'wrong pitch after rebind')
+                        request(w, 'stop', u)
+                        check(event(w, 'stop')['reason'] == 'requested', 'stop after re-INVITE')
+                        print('PASS SIP format change, PCM boundary and same-connection rebind')
                 kill(u)
                 print(f'PASS SIP/RTP export {prefs}', flush=True)
         # A high-rate stream fills the socket much faster than an 8 kHz tap.
@@ -454,6 +514,33 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
         if a.runtime_config:
             original = a.runtime_config.read_text()
             try:
+                check('+OK' in api('unload mod_ws_media'), 'unload for queue sizing')
+                a.runtime_config.write_text(original.replace('<param name="max-connections"',
+                    '<param name="max-queue-size" value="1920"/><param name="drop-threshold" value="960"/>'
+                    '<param name="max-connections"', 1))
+                check('+OK' in api('load mod_ws_media'), 'load small queue')
+                u = str(uuid.uuid4())
+                legs.add(u)
+                check(api(f'originate {{origination_uuid={u},rate=48000}}null/load &playback({tone})')
+                      .startswith('+OK'), '48 kHz leg for queue sizing')
+                w, cid = ws_open()
+                with w:
+                    request(w, 'start', u, 'too-big', **{'in': 'stereo'})
+                    err = event(w, 'error')
+                    check((err['id'], err['code'], err['required_queue_bytes']) ==
+                          ('too-big', 'queue_too_small', 3840), err)
+                    check(json.loads(api(f'ws_media stats {cid}'))['state'] == 'idle', 'binding leaked')
+                    result = api(f'uuid_ws_media {u} start in=stereo')
+                    check(result == '-ERR queue_too_small required_queue_bytes=3840', result)
+                    check('not_running' in api(f'uuid_ws_media {u} stats'), 'failed start attached')
+                    request(w, 'start', u, **{'in': 'write'})
+                    fmt = event(w, 'start')['media_format']
+                    check((fmt['sample_rate'], fmt['channels']) == (48000, 1), fmt)
+                    check(len(w.recv(timeout=2)) == 1920, 'exactly one frame must fit')
+                    request(w, 'stop', u)
+                    event(w, 'stop')
+                kill(u)
+                print('PASS undersized queue, exact fit and reuse after rejection')
                 check('+OK' in api('unload mod_ws_media'), 'unload for invalid config')
                 a.runtime_config.write_text(original.replace('server.crt', 'missing.crt'))
                 result = api('load mod_ws_media')

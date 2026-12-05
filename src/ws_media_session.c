@@ -170,6 +170,20 @@ static size_t export_pcm(int16_t *pcm, const switch_frame_t *frame, unsigned tra
     }
     return bytes;
 }
+/* First end reason wins, including a media callback racing a control request. */
+static int end_capture(wm_stream *s, const char *reason)
+{
+    int active;
+    pthread_mutex_lock(&wm.lock);
+    active = s->active;
+    if (active) {
+        s->reason = reason;
+        s->active = s->connected = 0;
+        s->used = 0;
+    }
+    pthread_mutex_unlock(&wm.lock);
+    return active;
+}
 static switch_bool_t capture_cb(switch_media_bug_t *bug, void *data, switch_abc_type_t type)
 {
     wm_stream *s = data;
@@ -189,15 +203,29 @@ static switch_bool_t capture_cb(switch_media_bug_t *bug, void *data, switch_abc_
         int16_t pcm[SWITCH_RECOMMENDED_BUFFER_SIZE];
         size_t length;
         switch_frame_t f = {0};
-        int capture;
+        int capture, format_changed;
         pthread_mutex_lock(&wm.lock);
         capture = s->active && s->connected;
         pthread_mutex_unlock(&wm.lock);
         /* Drain one frame even while disconnected: never replay buffered old audio. */
         f.data = pcm;
-        f.buflen = sizeof(pcm) / s->channels;
-        if (switch_core_media_bug_read(bug, &f, SWITCH_FALSE) != SWITCH_STATUS_SUCCESS ||
-            switch_test_flag(&f, SFF_CNG) || !f.datalen || !capture)
+        /* FS uses its own native-frame scratch buffer in addition to pcm. */
+        f.buflen = SWITCH_RECOMMENDED_BUFFER_SIZE;
+        if (switch_core_media_bug_read(bug, &f, SWITCH_FALSE) != SWITCH_STATUS_SUCCESS) {
+            switch_codec_implementation_t impl;
+            if (switch_core_session_get_read_impl(switch_core_media_bug_get_session(bug), &impl) !=
+                    SWITCH_STATUS_SUCCESS ||
+                impl.decoded_bytes_per_packet <= f.buflen)
+                return SWITCH_TRUE;
+            format_changed = 1; /* Renegotiated native frame exceeds FS's scratch buffer. */
+        } else {
+            format_changed = f.rate != (uint32_t)s->rate || f.samples != s->packet_samples;
+        }
+        if (format_changed) {
+            end_capture(s, "media_format_changed");
+            return SWITCH_FALSE; /* FS prunes the bug after releasing its media locks. */
+        }
+        if (switch_test_flag(&f, SFF_CNG) || !f.datalen || !capture)
             return SWITCH_TRUE;
         length = export_pcm(pcm, &f, s->channels);
         if (!length)
@@ -220,8 +248,27 @@ static void stream_free(wm_stream *s)
     free(s->audio);
     free(s);
 }
+static const char *set_media_format(wm_stream *s, const switch_codec_implementation_t *impl,
+                                    size_t *required_queue_bytes)
+{
+    /* Match media_bug_read's decoded sample count, independent of RTP clock
+     * rate and the number of native channels downmixed into each track. */
+    size_t stride = sizeof(int16_t) * impl->number_of_channels;
+    if (!stride || !impl->decoded_bytes_per_packet || impl->decoded_bytes_per_packet % stride ||
+        impl->decoded_bytes_per_packet > SWITCH_RECOMMENDED_BUFFER_SIZE || !impl->actual_samples_per_second)
+        return "unsupported_media_format";
+    s->rate = impl->actual_samples_per_second;
+    s->ptime = impl->microseconds_per_packet / 1000;
+    s->packet_samples = impl->decoded_bytes_per_packet / stride;
+    size_t frame_bytes = (size_t)s->packet_samples * s->channels * sizeof(int16_t);
+    if (frame_bytes > (size_t)s->cfg.queue_size) {
+        *required_queue_bytes = frame_bytes;
+        return "queue_too_small";
+    }
+    return NULL;
+}
 const char *wm_attach(const char *uuid, int argc, char **argv, const cJSON *req, wm_conn *conn,
-                      wm_stream **out)
+                      wm_stream **out, size_t *required_queue_bytes)
 {
     switch_core_session_t *fs;
     switch_channel_t *ch;
@@ -231,6 +278,7 @@ const char *wm_attach(const char *uuid, int argc, char **argv, const cJSON *req,
     wm_stream *s;
     const char *err;
     *out = NULL;
+    *required_queue_bytes = 0;
     wm_collect(); /* stop on the wire makes immediate rebind legal, even before the next timer tick */
     if (!uuid || !*uuid || strlen(uuid) >= WM_UUID_SIZE)
         return "invalid_uuid";
@@ -257,13 +305,13 @@ const char *wm_attach(const char *uuid, int argc, char **argv, const cJSON *req,
     }
     snprintf(s->uuid, sizeof(s->uuid), "%s", uuid);
     err = resolve(s, ch, argc, argv, req);
+    if (!err)
+        err = set_media_format(s, &impl, required_queue_bytes);
     if (err) {
         stream_free(s);
         switch_core_session_rwunlock(fs);
         return err;
     }
-    s->rate = impl.actual_samples_per_second;
-    s->ptime = impl.microseconds_per_packet / 1000;
     s->audio = malloc((size_t)s->cfg.queue_size);
     s->server = conn != NULL;
     s->conn = conn;
@@ -274,7 +322,7 @@ const char *wm_attach(const char *uuid, int argc, char **argv, const cJSON *req,
     }
     s->active = 1;
     s->since = switch_micro_time_now();
-    strcpy(s->reason, "call_ended");
+    s->reason = "call_ended";
     switch (s->capture) {
     case WM_READ:
         flags |= SMBF_READ_STREAM;
@@ -302,15 +350,10 @@ const char *wm_attach(const char *uuid, int argc, char **argv, const cJSON *req,
     switch_core_session_rwunlock(fs);
     return NULL;
 }
-void wm_stop(wm_stream *s, const char *reason)
+int wm_stop(wm_stream *s, const char *reason)
 {
     switch_core_session_t *fs;
-    pthread_mutex_lock(&wm.lock);
-    if (s->active)
-        snprintf(s->reason, sizeof(s->reason), "%s", reason);
-    s->active = s->connected = 0;
-    s->used = 0;
-    pthread_mutex_unlock(&wm.lock);
+    int active = end_capture(s, reason);
     /* Registry and remove operations are serialized on the service thread.
      * remove_all_function locates bugs under FS's lock, not via a stale bug pointer.
      * If locate fails during hangup, CLOSE will retire the stream shortly. */
@@ -318,6 +361,7 @@ void wm_stop(wm_stream *s, const char *reason)
         switch_core_media_bug_remove_all_function(fs, "ws_media");
         switch_core_session_rwunlock(fs);
     }
+    return active;
 }
 int wm_stream_closed(wm_stream *s)
 {

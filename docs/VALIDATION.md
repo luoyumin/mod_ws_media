@@ -1,5 +1,57 @@
 # Development validation
 
+## Capture lifecycle regressions — 2026-12-05
+
+- A live SIP re-INVITE changes PCMU 8 kHz to L16 16 kHz on the same leg.
+  The old segment ends with `media_format_changed`. Starting again on the same
+  socket returns the new negotiated format and the expected 660 Hz read tone.
+- At 48 kHz/20 ms with a 1920-byte queue, stereo start returns
+  `queue_too_small` and 3840 required bytes. The rejected export leaves the
+  connection idle. Mono succeeds on the same leg and socket with an exact fit.
+- Inbound WS and WSS distinguish client stop, FreeSWITCH stop and hangup.
+  FreeSWITCH stop leaves the leg alive for immediate rebind. Outbound mode
+  retains its prior reason and normal WebSocket close.
+
+The complete integration suite passed on macOS arm64 FS 1.11.4 and Alpine
+3.22 aarch64 FS 1.10.12, with 100 reuse cycles per WS and WSS listener.
+On Alpine, Clang 20.1.8 AddressSanitizer and UndefinedBehaviorSanitizer also
+passed the suite including module reload with ELF global instrumentation.
+
+On macOS arm64 FS 1.10.13-dev, Apple Clang 21 ASan crashed in
+`__asan_register_globals` inside the bundle constructor during the reload
+after the invalid-certificate test, even with explicit global registration.
+The full ASan/UBSan suite passed with `-mllvm -asan-globals=0` (module heap
+and stack checks active, global redzones disabled on macOS). Both sanitizer
+runs instrumented the module and disabled leak detection.
+
+### Concurrent SIP media
+
+On a 10-core Apple M4, macOS arm64, FS 1.11.4 and libwebsockets 4.3.5, the
+isolated runner originated 64 SIP calls to its own Sofia profile over loopback.
+32 calls exported PCMU 8 kHz mono write audio and 32 exported L16 48 kHz
+stereo audio. The client maintained 32 WS and 32 WSS connections. In round
+two every connection captured a different leg. Each round ran for 30 seconds.
+Each leg had its own write-track tone. Timings start on ready sockets at the
+start request and end on receipt of the first binary PCM.
+
+| Queue / trim per leg | Round | First PCM p50 / p95 / p99 (ms) | Received PCM bytes | Queue drop operations | Min PCM duration / wall time |
+| --- | --- | --- | ---: | ---: | ---: |
+| 8192 / 4096 B | 1 | 21.1 / 21.5 / 200.7 | 199801600 | 0 | 0.999 |
+| 8192 / 4096 B | 2 | 18.4 / 26.4 / 26.5 | 198475904 | 24 | 0.991 |
+| 32768 / 16384 B | 1 | 27.6 / 28.2 / 130.7 | 199722880 | 0 | 0.999 |
+| 32768 / 16384 B | 2 | 19.0 / 33.0 / 33.2 | 199819200 | 0 | 1.000 |
+
+The default queue failed the zero-drop check. All 128 captures in the 32 KiB
+run passed the tone, duration, stop and reuse checks. After close the runner
+verified that all bindings and connections had been released. For the 32 KiB
+run, roughly one-second samples of the entire FS process showed a median CPU
+of 113.9% (100% is one core), a peak RSS of 1446 MiB and a peak of 222 open
+file descriptors. The process handled both SIP endpoints of every test call.
+
+To reproduce, run `LOAD_LEGS=64 LOAD_SECONDS=30 sh tests/run-integration.sh`
+and repeat with `LOAD_QUEUE_BYTES=32768`. Queue pressure and latency depend
+on host scheduling, media format and workload. This is a short local run.
+
 ## Pre-merge verification — 2026-12-05
 
 The release checks below used isolated instances and synthetic audio.

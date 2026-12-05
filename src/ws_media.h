@@ -35,8 +35,10 @@ struct wm_stream {
     char *call_id, *role, *meta;
     wm_capture capture;
     int channels, rate, ptime;
+    uint32_t packet_samples;
     /* Only callback and network thread share these fields, under wm.lock. */
     int active, closed, connected;
+    const char *reason;
     unsigned char *audio;
     size_t used;
     uint64_t frames_sent, frames_dropped, bytes_sent;
@@ -44,7 +46,6 @@ struct wm_stream {
     /* All remaining fields belong to the service thread. No session-pool pointers. */
     int server, retries, attempted, bypass, stop_announced;
     switch_time_t retry_at;
-    char reason[32];
 };
 struct wm_conn {
     wm_conn *next;
@@ -88,8 +89,8 @@ cJSON *wm_stream_stats(wm_stream *s);
 char *wm_start_json(wm_stream *s, const char *id);
 char *wm_stop_json(wm_stream *s, const char *id);
 const char *wm_attach(const char *uuid, int argc, char **argv, const cJSON *request, wm_conn *conn,
-                      wm_stream **out);
-void wm_stop(wm_stream *s, const char *reason);
+                      wm_stream **out, size_t *required_queue_bytes);
+int wm_stop(wm_stream *s, const char *reason);
 void wm_collect(void);
 void wm_stream_clear(wm_stream *s);
 int wm_stream_closed(wm_stream *s);

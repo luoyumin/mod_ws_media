@@ -54,7 +54,11 @@ multiple media frames. No per-packet stream header is added.
 `start` always precedes binary audio. A leg must already have a real media path;
 the module never answers, bridges, creates or hangs up a call for a request.
 One leg can have only one export (client or server), and one connection can
-hold only one leg. Busy bindings are rejected, never stolen.
+hold only one leg. A second start returns `connection_busy` or `leg_busy` and
+the existing capture continues. If the PCM queue cannot hold one decoded export
+frame, start returns `queue_too_small` with `required_queue_bytes`. For example,
+48 kHz stereo at 20 ms needs at least 3840 bytes. The client can retry a
+queue-size rejection on the same idle connection.
 
 ## Stop and serial reuse
 
@@ -68,13 +72,17 @@ The server removes capture, discards queued PCM and sends:
 {"event":"stop","version":"1","id":"request-2","call_id":"business-id","leg_uuid":"FS-UUID","reason":"requested"}
 ```
 
-A hangup produces stop with `reason: call_ended` and no request id. FreeSWITCH's
-`uuid_ws_media <uuid> stop` also ends export without hanging up the call.
+A hangup produces `call_ended`. FreeSWITCH's `uuid_ws_media <uuid> stop` and
+dialplan `ws_media_stop` produce `admin_stop` and leave the call alive. A
+change in decoded sample rate or packet duration produces `media_format_changed`
+before any audio in the new format is exported. The client can send a new
+start on this socket to obtain the current format. These server-initiated stops
+omit the request id.
 A transport/admin close uses `connection_closed`; unloading uses
 `module_shutdown`. Stop does not guarantee that every captured sample was
 exported. Audio already written to the transport precedes stop; no old-leg PCM
 may follow it. The next start can be sent immediately after receiving stop,
-including for the same still-live leg.
+including for the same still-live leg. The client can also close the idle socket.
 
 If a stop cannot be sent within `close-timeout-ms`, the transport is closed
 instead of becoming reusable with an ambiguous stream boundary. A vanished
@@ -102,7 +110,8 @@ Codes: `invalid_json`, `invalid_request`, `unknown_action`, `invalid_uuid`,
 `no_such_leg`, `media_not_ready`, `leg_busy`, `connection_busy`, `not_bound`,
 `stream_closing`, `invalid_capture`, `invalid_role`, `invalid_call_id`,
 `invalid_meta`, `metadata_too_large`, `invalid_url`, `invalid_argument`,
-`attach_failed`, `out_of_memory`. Invalid requests without a valid id omit id.
+`queue_too_small`, `unsupported_media_format`, `attach_failed`, `out_of_memory`.
+Invalid requests without a valid id omit id.
 Errors do not discard another active binding. Binary input is unsupported and
 closes with 1003. Oversized input closes with 1009. Fragmented text is accepted;
 standard WebSocket Ping/Pong and Close are handled by libwebsockets.
@@ -128,8 +137,10 @@ Idle connections are retained. libwebsockets checks validity with Ping/Pong
 connections, 8192 control bytes, 16 queued control replies, 8192 queued PCM bytes
 per leg, 5-second handshake timeout and 1000ms close deadline. Pending unauthenticated
 sockets are also bounded by the lws context FD budget and header pool. Excess
-control replies close the connection. Large queue configurations do not imply
-any tested concurrency capacity.
+control replies close the connection. At 48 kHz stereo, PCM arrives at 192000 bytes/s. The default 8192-byte
+queue holds about 43 ms of audio on that leg. Size `max-queue-size` for the
+stream's data rate and the scheduling delay the deployment must absorb. See
+the [concurrent SIP measurements](VALIDATION.md) for a tested configuration.
 
 WS and WSS use separate configured ports. Certificate and key paths are
 explicit, e.g. `$${certs_dir}/ws_media.crt` and `$${certs_dir}/ws_media.key`.

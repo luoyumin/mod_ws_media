@@ -206,16 +206,18 @@ PCM. (Full/target protocol incl. injection is specified in
 }
 ```
 
-On teardown the module sends a matching `stop` frame and then a WebSocket
+In outbound mode the module ends a capture with a matching `stop` and then a WebSocket
 **Close** frame with status `1000`:
 
 ```json
 { "event": "stop", "version": "1", "call_id": "abc123", "leg_uuid": "…", "reason": "call_ended" }
 ```
 
-Treat these two as the only "the call really ended" signal: a connection that
-drops without them (status `1006`) means FreeSWITCH died or the network broke, so
-whatever you were accumulating for that `call_id` is **incomplete**. A server may
+A normal stop ends this export. Outbound mode retains `call_ended` for both
+hangup and an explicit FreeSWITCH stop. A media format change ends the export
+with `media_format_changed`. An application can start a new export for the
+still-live leg. An abrupt loss of the connection leaves the capture incomplete.
+A server may
 also close first — send a Close frame and the module will echo it, stop sending,
 and stay off that backend for `bypass-recovery-interval` seconds, which is how
 you drain a backend for redeployment.

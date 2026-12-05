@@ -39,8 +39,25 @@ There is no claim that a loopback test covers every codec or SIP topology.
 
 Set `SIP_MEDIA_TEST=1` with mod_sofia, mod_dialplan_xml and mod_tone_stream
 installed to add local SIP/RTP calls. The test negotiates PCMU and L16 at
-8/16/48 kHz and 10/20/30 ms, including native stereo. A 660 Hz incoming tone
+8/16/48 kHz and 10/20/30 ms, including native stereo. A SIP re-INVITE changes the rate on a live leg and verifies the stop boundary
+and the new format after reuse. A 660 Hz incoming tone
 and a 440 Hz outgoing tone verify the content of the exported tracks.
+
+An optional concurrent load run uses the same isolated runner and Sofia modules:
+
+```sh
+LOAD_LEGS=64 LOAD_SECONDS=30 sh tests/run-integration.sh
+```
+
+This runs two rounds on the same connection pool. Each active SIP call is
+captured on its own socket. Half use WS and half WSS. Calls alternate PCMU
+8 kHz mono write and L16 48 kHz stereo export. Round two rotates sockets
+between legs. Each client checks its leg-specific tone, media duration, stats
+and stop. Output includes start-to-first-PCM latency on ready sockets, received
+PCM bytes and the minimum ratio of media duration to wall time. The harness
+accepts 2–128 legs and checks that the module's queues report zero drops.
+`LOAD_QUEUE_BYTES` sets the per-leg PCM queue only for a load run (default 8192
+bytes, trim threshold half the capacity).
 
 Run `sh tests/test-source-install.sh` with the FreeSWITCH, OpenSSL and
 libwebsockets pkg-config files available to check the source installer and a

@@ -26,7 +26,7 @@ static void reply(wm_conn *c, cJSON *j)
     c->reply_count++;
     lws_callback_on_writable(c->wsi);
 }
-static void error_reply(wm_conn *c, const char *id, const char *code)
+static cJSON *control_error(const char *id, const char *code)
 {
     cJSON *j = cJSON_CreateObject();
     cJSON_AddStringToObject(j, "event", "error");
@@ -34,7 +34,7 @@ static void error_reply(wm_conn *c, const char *id, const char *code)
     if (id)
         cJSON_AddStringToObject(j, "id", id);
     cJSON_AddStringToObject(j, "code", code);
-    reply(c, j);
+    return j;
 }
 static const char *json_string(cJSON *j, const char *key)
 {
@@ -63,24 +63,28 @@ static void control(wm_conn *c)
         j = cJSON_ParseWithOpts(c->rx, NULL, 1);
     if (!cJSON_IsObject(j)) {
         cJSON_Delete(j);
-        error_reply(c, NULL, "invalid_json");
+        reply(c, control_error(NULL, "invalid_json"));
         return;
     }
     op = json_string(j, "action");
     id = json_string(j, "id");
     uuid = json_string(j, "leg_uuid");
     if (!id || !*id || strlen(id) > 128 || !op) {
-        error_reply(c, NULL, "invalid_request");
+        reply(c, control_error(NULL, "invalid_request"));
         goto done;
     }
     if (!strcmp(op, "start")) {
         if (c->stream || c->stop_pending || c->closing) {
-            error_reply(c, id, "connection_busy");
+            reply(c, control_error(id, "connection_busy"));
             goto done;
         }
-        err = wm_attach(uuid, 0, NULL, j, c, &s);
+        size_t required_queue_bytes;
+        err = wm_attach(uuid, 0, NULL, j, c, &s, &required_queue_bytes);
         if (err) {
-            error_reply(c, id, err);
+            cJSON *error = control_error(id, err);
+            if (required_queue_bytes)
+                cJSON_AddNumberToObject(error, "required_queue_bytes", (double)required_queue_bytes);
+            reply(c, error);
             goto done;
         }
         c->stream = s;
@@ -89,16 +93,15 @@ static void control(wm_conn *c)
         lws_callback_on_writable(c->wsi);
     } else if (!strcmp(op, "stop") || !strcmp(op, "stats")) {
         if (!c->stream || !uuid || strcmp(uuid, c->stream->uuid)) {
-            error_reply(c, id, "not_bound");
+            reply(c, control_error(id, "not_bound"));
             goto done;
         }
         if (!strcmp(op, "stop")) {
-            if (c->stop_id[0] || wm_stream_closed(c->stream)) {
-                error_reply(c, id, "stream_closing");
+            if (c->stop_id[0] || !wm_stop(c->stream, "requested")) {
+                reply(c, control_error(id, "stream_closing"));
                 goto done;
             }
             snprintf(c->stop_id, sizeof(c->stop_id), "%s", id);
-            wm_stop(c->stream, "requested");
         } else {
             cJSON *r = wm_stream_stats(c->stream);
             cJSON_AddStringToObject(r, "event", "stats");
@@ -107,7 +110,7 @@ static void control(wm_conn *c)
             reply(c, r);
         }
     } else
-        error_reply(c, id, "unknown_action");
+        reply(c, control_error(id, "unknown_action"));
 done:
     cJSON_Delete(j);
 }
