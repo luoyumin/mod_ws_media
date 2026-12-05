@@ -483,7 +483,8 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
             eventually(lambda: any('media-test' in line and 'RUNNING' in line
                                    for line in api('sofia status').splitlines()), timeout=10)
             from pause_latency import check_cadence
-            asyncio.run(check_cadence(a, api))
+            for _ in range(3):
+                asyncio.run(check_cadence(a, api, tmp))
             for codec, rate, ptime, channels in [('PCMU', 8000, 30, 1), ('PCMU', 8000, 20, 1),
                                                   ('L16', 16000, 20, 1),
                                                   ('L16', 48000, 10, 1), ('L16', 16000, 20, 2)]:

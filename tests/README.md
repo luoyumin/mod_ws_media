@@ -42,7 +42,8 @@ This is correctness testing, not a production capacity benchmark. Frequency
 checks use a known tone. The loopback tests compare received PCM duration with
 a native FreeSWITCH recording of the same leg. With `SIP_MEDIA_TEST=1`, a
 separate RTP sender supplies numbered samples on a monotonic clock. The client
-checks delivery rate, order and missing samples over a two-second window.
+checks delivery rate and order over three two-second windows. The native WAV
+and WSS trace identify samples lost before the tap and during export.
 There is no claim that a loopback test covers every codec or SIP topology.
 
 Set `SIP_MEDIA_TEST=1` with mod_sofia, mod_dialplan_xml and mod_tone_stream
