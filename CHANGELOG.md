@@ -5,6 +5,14 @@ Notable changes per release. Releases before v1.2.0 are described in the
 
 ## Unreleased
 
+- Explicit capture and destination arguments override stale channel defaults.
+- Native stereo legs retain the advertised audio duration and track layout.
+  Each direction is downmixed before export.
+- Legacy outbound connections continue to dial the configured destination
+  directly even when the FreeSWITCH process has HTTP or SOCKS proxy variables.
+- The FreeSWITCH source installer copies the module sources, build file and
+  sample configuration and registers the module in `modules.conf`.
+
 - Both client and server transports now use libwebsockets 4.3.x + OpenSSL.
   The hand-written handshake / frame codec and per-leg network threads are removed.
 - Optional, independently configured WS and WSS listeners, Bearer authentication,

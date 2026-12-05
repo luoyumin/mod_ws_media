@@ -21,14 +21,19 @@ CC      ?= cc
 # FreeSWITCH discovery
 #   Priority: FREESWITCH_PATH (install prefix) > pkg-config freeswitch
 # ---------------------------------------------------------------------------
+# The FreeSWITCH module dispatcher passes BASE for a source-tree build.
+FS_PKG_CONFIG = pkg-config
+ifneq ($(strip $(BASE)),)
+  FS_PKG_CONFIG = PKG_CONFIG_PATH="$(abspath $(BASE))/build/standalone_module:$(PKG_CONFIG_PATH)" pkg-config
+endif
 ifdef FREESWITCH_PATH
   FS_CFLAGS   := -I$(FREESWITCH_PATH)/include/freeswitch -I$(FREESWITCH_PATH)/include
   MODULES_DIR ?= $(FREESWITCH_PATH)/lib/freeswitch/mod
   CONF_DIR    ?= $(FREESWITCH_PATH)/etc/freeswitch/autoload_configs
 else
-  FS_CFLAGS   := $(shell pkg-config --cflags freeswitch 2>/dev/null)
-  MODULES_DIR ?= $(shell pkg-config --variable=modulesdir freeswitch 2>/dev/null)
-  CONF_DIR    ?= $(shell pkg-config --variable=confdir freeswitch 2>/dev/null)/autoload_configs
+  FS_CFLAGS   := $(shell $(FS_PKG_CONFIG) --cflags freeswitch 2>/dev/null)
+  MODULES_DIR ?= $(shell $(FS_PKG_CONFIG) --variable=modulesdir freeswitch 2>/dev/null)
+  CONF_DIR    ?= $(shell $(FS_PKG_CONFIG) --variable=confdir freeswitch 2>/dev/null)/autoload_configs
 endif
 
 # ---------------------------------------------------------------------------

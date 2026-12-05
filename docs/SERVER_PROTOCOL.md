@@ -47,7 +47,8 @@ metadata 4096 bytes. Control messages are at most 8192 bytes across all fragment
 Success is a `start` event using the existing media protocol, plus the request
 `id`. Its `media_format` describes signed 16-bit little-endian PCM at the leg's
 native sample rate. Read/write/mixed are mono; stereo is interleaved left=read
-(self), right=write (peer). Each binary message is sample-aligned but may contain
+(self), right=write (peer). For a multichannel codec, the module averages the native channels in each
+direction before export. Each binary message is sample-aligned but may contain
 multiple media frames. No per-packet stream header is added.
 
 `start` always precedes binary audio. A leg must already have a real media path;

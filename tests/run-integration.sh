@@ -6,6 +6,7 @@ fs_bin=${FS_BIN:-freeswitch}
 fs_cli=${FS_CLI:-fs_cli}
 fs_modules=${FS_MODULES:-$(pkg-config --variable=modulesdir freeswitch)}
 python=${PYTHON:-python3}
+sip_media_test=${SIP_MEDIA_TEST:-0}
 openssl=${OPENSSL:-openssl}
 run=$(mktemp -d "${TMPDIR:-/tmp}/ws-media-integration.XXXXXX")
 fs_pid=
@@ -23,7 +24,9 @@ mkdir -p "$run/conf" "$run/mod" "$run/log" "$run/db" "$run/run" "$run/certs" "$r
 import socket
 for port in (18021, 18080, 18443):
     with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(('127.0.0.1', port))
+        sock.listen()
 PY
 for m in "$fs_modules"/*.so; do ln -s "$m" "$run/mod/$(basename "$m")"; done
 rm -f "$run/mod/mod_ws_media.so"
@@ -31,10 +34,10 @@ cp "${MODULE_PATH:-$repo/mod_ws_media.so}" "$run/mod/mod_ws_media.so"
 "$openssl" req -x509 -newkey rsa:2048 -nodes -keyout "$run/certs/server.key" \
  -out "$run/certs/server.crt" -days 2 -subj /CN=localhost \
  -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >"$run/certs/generate.log" 2>&1
-"$python" - "$repo" "$run" <<'PY'
+"$python" - "$repo" "$run" "$sip_media_test" <<'PY'
 from pathlib import Path
 import sys
-repo, run = map(Path, sys.argv[1:])
+repo, run = map(Path, sys.argv[1:3])
 x = (repo / '.github/ci/freeswitch.xml').read_text()
 x = x.replace('/var/log/freeswitch/freeswitch.log', str(run/'log/freeswitch.log'))
 x = x.replace('8021', '18021').replace('ClueCon', 'IntegrationOnly')
@@ -47,12 +50,36 @@ x = x.replace('<X-PRE-PROCESS cmd="include" data="autoload_configs/ws_media.conf
  <param name="server-auth-token" value="integration-test-token"/>
  <param name="server-cert-file" value="{run}/certs/server.crt"/>
  <param name="server-key-file" value="{run}/certs/server.key"/>
+ <param name="max-connections" value="4"/>
+ <param name="handshake-timeout" value="3"/>
  <param name="reconnect-interval" value="1"/>
  <param name="bypass-recovery-interval" value="2"/>
 </settings></configuration>''')
+if sys.argv[3] == '1':
+    import socket
+    # A single loopback-only profile originates a SIP call to its own tone extension.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(('127.0.0.1', 0))
+        sip_port = sock.getsockname()[1]
+    (run/'sip-port').write_text(str(sip_port))
+    x = x.replace('<load module="mod_ws_media"/>',
+                  '<load module="mod_dialplan_xml"/><load module="mod_tone_stream"/><load module="mod_sofia"/><load module="mod_ws_media"/>')
+    x = x.replace('</section>', f'''<configuration name="sofia.conf"><profiles>
+      <profile name="media-test"><settings>
+        <param name="sip-ip" value="127.0.0.1"/><param name="rtp-ip" value="127.0.0.1"/>
+        <param name="sip-port" value="{sip_port}"/><param name="disable-register" value="true"/>
+        <param name="auth-calls" value="false"/><param name="context" value="media-test"/>
+        <param name="codec-prefs" value="PCMU,L16@16000h,L16@48000h,L16@16000h@20i@2c"/>
+      </settings></profile></profiles></configuration></section>''')
+    x = x.replace('</document>', '''<section name="dialplan"><context name="media-test">
+      <extension name="tone"><condition field="destination_number" expression="^4242$">
+        <action application="answer"/><action application="set" data="timer_name=soft"/>
+        <action application="playback" data="tone_stream://%(30000,0,660)"/>
+      </condition></extension></context></section></document>''')
 (run/'conf/freeswitch.xml').write_text(x)
 PY
-"$fs_bin" -nf -np -nonat -nocal -conf "$run/conf" -log "$run/log" -run "$run/run" \
+# The legacy exporter must dial its configured peer even in a proxied shell.
+http_proxy=http://127.0.0.1:1 socks_proxy=127.0.0.1:1 "$fs_bin" -nf -np -nonat -nocal -conf "$run/conf" -log "$run/log" -run "$run/run" \
  -db "$run/db" -mod "$run/mod" -temp "$run/tmp" -certs "$run/certs" >"$run/stdout.log" 2>&1 &
 fs_pid=$!
 n=0
@@ -60,6 +87,10 @@ until "$fs_cli" -H 127.0.0.1 -P 18021 -p IntegrationOnly -x status >/dev/null 2>
  n=$((n + 1)); [ "$n" -lt 40 ] || { cat "$run/stdout.log"; exit 1; }
  sleep 1
 done
-"$python" "$repo/tests/integration.py" --fs-cli "$fs_cli" --esl-password IntegrationOnly \
+set --
+if [ "$sip_media_test" = 1 ]; then
+ set -- --sip-port "$(cat "$run/sip-port")"
+fi
+"$python" "$repo/tests/integration.py" "$@" --fs-cli "$fs_cli" --esl-password IntegrationOnly \
  --token integration-test-token --wss-url wss://localhost:18443/media \
- --runtime-config "$run/conf/freeswitch.xml" --ca "$run/certs/server.crt" --server-key "$run/certs/server.key" --cycles "${CYCLES:-30}" --unload-test
+ --runtime-config "$run/conf/freeswitch.xml" --ca "$run/certs/server.crt" --server-key "$run/certs/server.key" --cycles "${CYCLES:-30}" --unload-test --test-listener-limits

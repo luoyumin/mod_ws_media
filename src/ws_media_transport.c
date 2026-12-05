@@ -243,16 +243,21 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason, void *use
     wm_conn *c = wsi ? lws_get_opaque_user_data(wsi) : NULL;
     (void)user;
     switch (reason) {
+    case LWS_CALLBACK_HTTP_CONFIRM_UPGRADE: {
+        char sub[128];
+        /* Check before lws selects a protocol so unknown offers also get HTTP 400. */
+        if (lws_hdr_copy(wsi, sub, sizeof(sub), WSI_TOKEN_PROTOCOL) <= 0 || strcmp(sub, WM_PROTOCOL))
+            return reject(wsi, 400);
+        break;
+    }
     case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION: {
-        char path[512], auth[512], expected[512], sub[128];
+        char path[512], auth[512], expected[512];
         wm_conn *it;
         int count = 0;
         if (wm.shutdown)
             return reject(wsi, 503);
         if (lws_hdr_copy(wsi, path, sizeof(path), WSI_TOKEN_GET_URI) <= 0 || strcmp(path, wm.cfg.server_path))
             return reject(wsi, 404);
-        if (lws_hdr_copy(wsi, sub, sizeof(sub), WSI_TOKEN_PROTOCOL) <= 0 || strcmp(sub, WM_PROTOCOL))
-            return reject(wsi, 400);
         snprintf(expected, sizeof(expected), "Bearer %s", wm.cfg.token);
         if (lws_hdr_copy(wsi, auth, sizeof(auth), WSI_TOKEN_HTTP_AUTHORIZATION) != (int)strlen(expected) ||
             CRYPTO_memcmp(auth, expected, strlen(expected)))
@@ -514,6 +519,12 @@ int wm_transport_start(void)
     if (!wm.context)
         return -1;
     i.protocols = protocols;
+    /* Keep legacy outbound connections direct. A NULL proxy address makes
+     * lws import the process environment; port zero disables the proxy. */
+    i.http_proxy_address = ":0";
+#ifdef LWS_WITH_SOCKS5
+    i.socks_proxy_address = ":0";
+#endif
     i.port = CONTEXT_PORT_NO_LISTEN;
     i.vhost_name = "ws-media-client";
     wm.client_vhost = lws_create_vhost(wm.context, &i);

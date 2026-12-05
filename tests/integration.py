@@ -6,6 +6,7 @@ point this suite at production. See tests/README.md.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import math
 import queue
@@ -36,6 +37,8 @@ p.add_argument('--wss-url')
 p.add_argument('--ca')
 p.add_argument('--server-key', help='Test-only TLS key for a legacy peer')
 p.add_argument('--token', required=True)
+p.add_argument('--test-listener-limits', action='store_true', help='Runner has max-connections=4 and handshake-timeout=3')
+p.add_argument('--sip-port', type=int, help='Runner-owned Sofia tone profile')
 p.add_argument('--cycles', type=int, default=30)
 p.add_argument('--unload-test', action='store_true')
 p.add_argument('--runtime-config', type=Path, help='Runner-owned isolated XML for failure tests')
@@ -85,12 +88,12 @@ def kill(u):
     legs.discard(u)
 
 
-def ws_open(url=None, token=None):
+def ws_open(url=None, token=None, **options):
     url = url or a.ws_url
     extra = {'ssl': ssl.create_default_context(cafile=a.ca)} if url.startswith('wss:') else {}
     w = connect(url, subprotocols=['ws-media-v1'],
                 additional_headers={'Authorization': f'Bearer {token or a.token}'},
-                open_timeout=8, close_timeout=2, **extra)
+                open_timeout=8, close_timeout=2, **extra, **options)
     ready = json.loads(w.recv(timeout=3))
     check(ready['event'] == 'ready', ready)
     return w, ready['connection_id']
@@ -121,6 +124,19 @@ def audio(w, duration=.35):
     return data
 
 
+def tone_amplitude(samples, rate, hz):
+    # Goertzel on 100 ms windows (whole periods for both fixture tones).
+    n = rate // 10
+    coefficient = 2 * math.cos(2 * math.pi * hz / rate)
+    amplitudes = []
+    for i in range(0, len(samples) - n + 1, n):
+        s1 = s2 = 0.0
+        for value in samples[i:i+n]:
+            s1, s2 = value + coefficient * s1 - s2, s1
+        amplitudes.append(2 * math.sqrt(max(0, s1*s1 + s2*s2 - coefficient*s1*s2)) / n)
+    return sum(amplitudes) / len(amplitudes)
+
+
 def quiet(w):
     try:
         v = w.recv(timeout=.08)
@@ -139,14 +155,40 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
         check(api('module_exists mod_ws_media') == 'true', 'module not loaded')
         # Reject before any leg allocation.
         target = urllib.parse.urlparse(a.ws_url)
-        with socket.create_connection((target.hostname, target.port), timeout=3) as sock:
-            key = base64.b64encode(os.urandom(16)).decode()
-            sock.sendall((f'GET {target.path} HTTP/1.1\r\nHost: {target.netloc}\r\n'
-                          f'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n'
-                          'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ws-media-v1\r\n'
-                          'Authorization: Bearer wrong-token\r\n\r\n').encode())
-            status = sock.recv(2048).split(b'\r\n', 1)[0]
-            check(b' 401 ' in status, status)
+        def upgrade_status(path, protocol, token):
+            with socket.create_connection((target.hostname, target.port), timeout=3) as sock:
+                key = base64.b64encode(os.urandom(16)).decode()
+                sub = f'Sec-WebSocket-Protocol: {protocol}\r\n' if protocol else ''
+                sock.sendall((f'GET {path} HTTP/1.1\r\nHost: {target.netloc}\r\n'
+                              f'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n'
+                              f'Sec-WebSocket-Version: 13\r\n{sub}Authorization: Bearer {token}\r\n\r\n').encode())
+                with sock.makefile('rb') as response:
+                    return response.readline(4096).split()[1]
+
+        check(upgrade_status(target.path, 'ws-media-v1', 'wrong-token') == b'401', 'credentials')
+        check(upgrade_status('/unknown', 'ws-media-v1', a.token) == b'404', 'path')
+        for sub in ['', 'other', 'other, ws-media-v1']:
+            check(upgrade_status(target.path, sub, a.token) == b'400', f'subprotocol {sub!r}')
+        if a.test_listener_limits:
+            with ExitStack() as stack:
+                for _ in range(4):
+                    ws, _ = ws_open()
+                    stack.enter_context(ws)
+                check(upgrade_status(target.path, 'ws-media-v1', a.token) == b'503', 'listener limit')
+            with socket.create_connection((target.hostname, target.port), timeout=8) as sock:
+                sock.sendall(b'GET /media HTTP/1.1\r\n')
+                check(sock.recv(1) == b'', 'incomplete handshake was not closed')
+
+        for message, code in [(b'audio', 1003), ([' ' * 4096, ' ' * 4097], 1009)]:
+            w, _ = ws_open()
+            with w:
+                w.send(message)
+                try:
+                    w.recv(timeout=3)
+                    raise AssertionError(f'expected close {code}')
+                except ConnectionClosed as e:
+                    check(e.rcvd is not None and e.rcvd.code == code, e)
+
         with connect(a.ws_url, subprotocols=['ws-media-v1'],
                      additional_headers={'Authorization': f'Bearer {a.token}'}) as w:
             w.recv()
@@ -165,6 +207,7 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                     start = event(w, 'start')
                     check(start['capture']['mode'] == mode, start)
                     check(start['call_id'] == 'business"id', start)
+                    audio(w, .2)  # let playback and echo establish both directions
                     data = audio(w)
                     ch = start['media_format']['channels']
                     check(len(data) % (2*ch) == 0, 'sample alignment')
@@ -211,6 +254,24 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
                     raise AssertionError('close did not close')
                 except ConnectionClosed as e:
                     check(e.rcvd is not None and e.rcvd.code == 1000, e)
+        # Only the effective source is validated. A bad fallback must still
+        # be reported when the caller doesn't override it.
+        w, _ = ws_open()
+        with w:
+            u = leg()
+            api(f'uuid_setvar {u} ws_media_in stale')
+            request(w, 'start', u)
+            check(event(w, 'error')['code'] == 'invalid_capture', 'invalid fallback accepted')
+            request(w, 'start', u, **{'in': 'stereo'})
+            check(event(w, 'start')['capture']['mode'] == 'stereo', 'override ignored')
+            request(w, 'stop', u); event(w, 'stop')
+            api(f'uuid_setvar {u} ws_media_in read')
+            request(w, 'start', u, **{'in': 'invalid'})
+            check(event(w, 'error')['code'] == 'invalid_capture', 'invalid override accepted')
+            request(w, 'start', u)
+            check(event(w, 'start')['capture']['mode'] == 'read', 'valid fallback ignored')
+            kill(u); event(w, 'stop')
+
         # Abrupt loss detaches the tap, not the call.
         w, cid = ws_open(); u = leg(); request(w, 'start', u); event(w, 'start')
         w.socket.shutdown(2); w.close()
@@ -229,6 +290,8 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
             port = server.socket.getsockname()[1]
             for mode in ['read', 'write', 'mixed', 'stereo']:
                 u = leg()
+                api(f'uuid_setvar {u} ws_media_url stale')
+                api(f'uuid_setvar {u} ws_media_in stale')
                 check(api(f'uuid_ws_media {u} start ws://127.0.0.1:{port}/media in={mode}').startswith('+OK'), 'client start')
                 first = json.loads(messages.get(timeout=4)); check(first['event'] == 'start', first)
                 check(first['capture']['mode'] == mode, first)
@@ -303,19 +366,68 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp:
         eventually(lambda: 'not_running' in api(f'uuid_ws_media {u} stats'))
         check(time.monotonic()-t < 2, 'hangup stalled in connect/backoff')
         eventually(lambda: json.loads(api('ws_media connections')) == [])
-        # Slow reader: other connections and administrative cleanup stay responsive.
-        w, cid = ws_open(); u = leg(); request(w, 'start', u); event(w, 'start')
-        w.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
-        time.sleep(1)
-        healthy, _ = ws_open()
-        with healthy:
-            check(healthy.ping(b'alive').wait(2), 'slow reader stalled network thread')
-        request(w, 'stats', u)
-        stat = event(w, 'stats')
-        check(stat['queued_bytes'] <= stat['max_queue_size'], 'unbounded PCM queue')
-        api(f'ws_media close {cid}')
-        eventually(lambda: 'no_such_connection' in api(f'ws_media stats {cid}'), timeout=3)
-        w.close(); kill(u)
+        if a.sip_port:
+            eventually(lambda: any('media-test' in line and 'RUNNING' in line
+                                   for line in api('sofia status').splitlines()), timeout=10)
+            for codec, rate, ptime, channels in [('PCMU', 8000, 30, 1), ('L16', 16000, 20, 1),
+                                                  ('L16', 48000, 10, 1), ('L16', 16000, 20, 2)]:
+                u = str(uuid.uuid4()); legs.add(u)
+                prefs = f'{codec}@{rate}h@{ptime}i@{channels}c'
+                result = api(f'originate {{origination_uuid={u},originate_timeout=5,timer_name=soft,absolute_codec_string={prefs}}}'
+                             f'sofia/media-test/4242@127.0.0.1:{a.sip_port} &playback({tone})')
+                check(result.startswith('+OK'), (prefs, result))
+                check(api(f'uuid_getvar {u} rtp_use_codec_channels') == str(channels), f'{prefs} channels')
+                w, _ = ws_open()
+                with w:
+                    modes = ('read', 'write', 'mixed', 'stereo') if channels == 2 else ('stereo',)
+                    for mode in modes:
+                        tracks = 2 if mode == 'stereo' else 1
+                        request(w, 'start', u, **{'in': mode})
+                        fmt = event(w, 'start')['media_format']
+                        check((fmt['sample_rate'], fmt['ptime'], fmt['channels']) == (rate, ptime, tracks), fmt)
+                        audio(w, .2)  # allow RTP and playback to settle
+                        data = audio(w, .5)
+                        samples = struct.unpack('<' + 'h' * (len(data)//2), data)
+                        seconds = len(data) / (rate * 2 * tracks)
+                        check(.3 < seconds < .8, (prefs, seconds))
+                        for offset in range(tracks):
+                            track = samples[offset::tracks]
+                            read = tone_amplitude(track, rate, 660)
+                            write = tone_amplitude(track, rate, 440)
+                            if mode == 'read' or (mode == 'stereo' and offset == 0):
+                                check(read > max(500, write * 3), (prefs, mode, read, write))
+                            elif mode == 'write' or mode == 'stereo':
+                                check(write > max(500, read * 3), (prefs, mode, read, write))
+                            else:
+                                check(min(read, write) > 500, (prefs, mode, read, write))
+                        request(w, 'stop', u); event(w, 'stop')
+                kill(u)
+                print(f'PASS SIP/RTP export {prefs}', flush=True)
+        # A high-rate stream fills the socket much faster than an 8 kHz tap.
+        # Observe actual queue drops while the client is paused.
+        u = str(uuid.uuid4()); legs.add(u)
+        check(api(f'originate {{origination_uuid={u},rate=48000}}null/load &playback({tone})').startswith('+OK'), '48k leg')
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+            sock.connect((target.hostname, target.port))
+            w, cid = ws_open(sock=sock, max_queue=1, compression=None)
+            with w:
+                request(w, 'start', u, **{'in': 'stereo'})
+                fmt = event(w, 'start')['media_format']
+                check(fmt['sample_rate'] == 48000 and fmt['channels'] == 2, fmt)
+                check(isinstance(w.recv(timeout=2), bytes), '48k stream silent')
+                def drops_observed():
+                    lines = api(f'uuid_ws_media {u} stats').splitlines()
+                    stats = dict(line.replace(' ', '').split(':', 1) for line in lines)
+                    check(int(stats['queued_bytes']) <= int(stats['max_queue_size']), stats)
+                    return int(stats['frames_dropped']) > 0
+                eventually(drops_observed, timeout=40)
+                healthy, _ = ws_open()
+                with healthy:
+                    check(healthy.ping(b'alive').wait(2), 'slow reader stalled network thread')
+                api(f'ws_media close {cid}')
+                eventually(lambda: 'no_such_connection' in api(f'ws_media stats {cid}'), timeout=4)
+        kill(u)
         # Concurrent API stop / hangup / connection close / stats must converge.
         for n in range(10):
             w, cid = ws_open(); u = leg(); request(w, 'start', u); event(w, 'start')

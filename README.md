@@ -90,13 +90,17 @@ make
 ### In-tree, like the bundled modules
 
 ```bash
-cp -r mod_ws_media <freeswitch-src>/src/mod/applications/mod_ws_media
-echo "applications/mod_ws_media" >> <freeswitch-src>/modules.conf
-cd <freeswitch-src> && make
-# or: cd src/mod/applications/mod_ws_media && make && make install
+scripts/install-to-fs-source.sh /path/to/freeswitch
+cd /path/to/freeswitch
+# Configure and build FreeSWITCH as usual. On an already built tree:
+make mod_ws_media
+sudo make mod_ws_media-install
 ```
 
-`Makefile.am` is the in-tree build file; the plain `Makefile` is out-of-tree.
+The script registers the module in `modules.conf` and copies its sources,
+Makefile and sample configuration. The build uses the configured FreeSWITCH
+tree's headers and installation paths. OpenSSL and libwebsockets development
+files must be discoverable via pkg-config.
 
 ## Load
 

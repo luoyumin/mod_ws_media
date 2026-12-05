@@ -30,8 +30,18 @@ rebind after stop, administrative close, abrupt disconnect cleanup, legacy
 client protocol and teardown, client WSS and bypass recovery, unreachable-peer
 hangup, slow-reader isolation, concurrent stop/hangup/close, invalid-certificate
 configuration rejection, and unloading with an
-active export followed by reload. `CYCLES=100` increases reuse churn.
+active export followed by reload. The slow-reader test requires an observed
+queue drop while a separate connection remains responsive. `CYCLES=100` increases reuse churn.
 
 This is correctness testing, not a production capacity benchmark. Frequency
 checks use a known source, not a byte-identical timing-sensitive recording.
 There is no claim that a loopback test covers every codec or SIP topology.
+
+Set `SIP_MEDIA_TEST=1` with mod_sofia, mod_dialplan_xml and mod_tone_stream
+installed to add local SIP/RTP calls. The test negotiates PCMU and L16 at
+8/16/48 kHz and 10/20/30 ms, including native stereo. A 660 Hz incoming tone
+and a 440 Hz outgoing tone verify the content of the exported tracks.
+
+Run `sh tests/test-source-install.sh` with the FreeSWITCH, OpenSSL and
+libwebsockets pkg-config files available to check the source installer and a
+staged reinstall over an existing configuration.

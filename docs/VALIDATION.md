@@ -1,4 +1,34 @@
-# Development validation — 2026-10-03
+# Development validation
+
+## Pre-merge verification — 2026-12-05
+
+The release checks below used isolated instances and synthetic audio.
+
+| Environment | Verified |
+| --- | --- |
+| Alpine 3.21 aarch64, FS 1.10.11, lws 4.3.3 | Build, queue test, staged source installation, SIP/RTP and WS/WSS integration |
+| Alpine 3.22 aarch64, FS 1.10.12, lws 4.3.5 | Build, queue test, staged source installation, SIP/RTP and WS/WSS integration |
+| macOS arm64, FS 1.10.13-dev, lws 4.3.5 | Out-of-tree build, FreeSWITCH module build dispatch, staged install and integration |
+| macOS arm64, FS 1.11.4, lws 4.3.5 | Built FS from source, registered the module using the installer, ran top-level `make mod_ws_media` and `make mod_ws_media-install`, then ran SIP/RTP and WS/WSS integration with the installed module |
+
+Each integration run requested 100 start/audio/stop cycles per listener. The
+SIP profile negotiated PCMU 8 kHz/30 ms, L16 16 kHz/20 ms and L16 48 kHz/10 ms.
+A native two-channel L16 call at 16 kHz/20 ms exercised all four export modes.
+Incoming 660 Hz and outgoing 440 Hz tones checked direction, duration and pitch.
+The slow-reader check observed real queue drops and probed another connection
+while the first remained blocked. Other checks cover config precedence,
+HTTP rejection statuses, idle handshake timeout, fragmented input limits and
+legacy direct export with proxy environment variables set. The source installer
+was run twice and its staged reinstall preserved the existing XML.
+
+On macOS, one Apple Clang 21 ASan-instrumented bundle reload crashed in
+`__asan_register_globals` called by `__asan_register_image_globals` during
+module initialization. The ASan/UBSan suite passed including reload with
+`-mllvm -asan-globals-live-support=0` to emit explicit global registration
+and unregistration. The sanitizer options and limits described below still
+apply. This was a local run; GitHub Actions results belong to the eventual PR.
+
+## Earlier development checks — 2026-10-03
 
 Baseline: `main` at `494585e` (v1.2.0). Implementation branch:
 `feat/ws-server-connection-reuse`. These are development checks, not a release
@@ -57,7 +87,7 @@ An instrumented run also exceeded the original test client's 3-second opening
 handshake timeout; the harness now allows 8 seconds, longer than the server's
 configured 5-second handshake budget. The subsequent extended run passed.
 
-## Not established
+## Limits of the October run
 
 - Linux / Alpine and FreeSWITCH 1.11 runtime results: CI jobs are updated but have
   not been executed remotely for this branch.

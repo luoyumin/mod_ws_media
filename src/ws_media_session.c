@@ -55,7 +55,7 @@ static int parse_url(wm_config *cfg, const char *url)
 }
 static const char *resolve(wm_stream *s, switch_channel_t *ch, int argc, char **argv, const cJSON *req)
 {
-    const char *v;
+    const char *v, *url = NULL, *capture = NULL;
     int i;
     cJSON *item;
     s->cfg = wm.cfg;
@@ -63,10 +63,6 @@ static const char *resolve(wm_stream *s, switch_channel_t *ch, int argc, char **
     s->call_id = strdup(s->uuid);
     s->role = strdup("self");
     s->meta = strdup("{}");
-    if (!req && (v = switch_channel_get_variable(ch, "ws_media_url")) && parse_url(&s->cfg, v))
-        return "invalid_url";
-    if ((v = switch_channel_get_variable(ch, "ws_media_in")) && capture_parse(v, &s->capture))
-        return "invalid_capture";
     if ((v = switch_channel_get_variable(ch, "ws_media_role")))
         replace(&s->role, v);
     if ((v = switch_channel_get_variable(ch, "ws_media_call_id")))
@@ -75,11 +71,9 @@ static const char *resolve(wm_stream *s, switch_channel_t *ch, int argc, char **
         replace(&s->meta, v);
     for (i = 0; i < argc; i++) {
         if (!strncasecmp(argv[i], "ws://", 5) || !strncasecmp(argv[i], "wss://", 6)) {
-            if (parse_url(&s->cfg, argv[i]))
-                return "invalid_url";
+            url = argv[i];
         } else if (!strncmp(argv[i], "in=", 3)) {
-            if (capture_parse(argv[i] + 3, &s->capture))
-                return "invalid_capture";
+            capture = argv[i] + 3;
         } else if (!strncmp(argv[i], "role=", 5))
             replace(&s->role, argv[i] + 5);
         else if (!strncmp(argv[i], "call_id=", 8))
@@ -89,8 +83,11 @@ static const char *resolve(wm_stream *s, switch_channel_t *ch, int argc, char **
     }
     if (req) {
         item = cJSON_GetObjectItemCaseSensitive(req, "in");
-        if (item && (!cJSON_IsString(item) || capture_parse(item->valuestring, &s->capture)))
-            return "invalid_capture";
+        if (item) {
+            if (!cJSON_IsString(item))
+                return "invalid_capture";
+            capture = item->valuestring;
+        }
         item = cJSON_GetObjectItemCaseSensitive(req, "role");
         if (item) {
             if (!cJSON_IsString(item))
@@ -111,6 +108,14 @@ static const char *resolve(wm_stream *s, switch_channel_t *ch, int argc, char **
             s->meta = cJSON_PrintUnformatted(item);
         }
     }
+    if (!url && !req)
+        url = switch_channel_get_variable(ch, "ws_media_url");
+    if (url && parse_url(&s->cfg, url))
+        return "invalid_url";
+    if (!capture)
+        capture = switch_channel_get_variable(ch, "ws_media_in");
+    if (capture && capture_parse(capture, &s->capture))
+        return "invalid_capture";
     if (!s->call_id || !s->role || !s->meta)
         return "out_of_memory";
     if (strlen(s->call_id) > 512 || strlen(s->role) > 128 || strlen(s->meta) > 4096)
@@ -143,6 +148,28 @@ void wm_event(wm_stream *s, const char *name, const char *error)
     pthread_mutex_unlock(&wm.lock);
     switch_event_fire(&e);
 }
+/* FS interleaves tap directions for each native codec channel. Export one
+ * sample per direction and time step, independent of the leg's channel count. */
+static size_t export_pcm(int16_t *pcm, const switch_frame_t *frame, unsigned tracks)
+{
+    size_t bytes = (size_t)frame->samples * tracks * sizeof(*pcm);
+    if (!bytes || frame->datalen % bytes)
+        return 0;
+    size_t channels = frame->datalen / bytes;
+    if (channels < 2)
+        return frame->datalen;
+
+    const int16_t *src = pcm;
+    for (unsigned i = 0; i < frame->samples; i++, src += channels * tracks) {
+        for (unsigned t = 0; t < tracks; t++) {
+            int32_t sum = 0;
+            for (size_t ch = 0; ch < channels; ch++)
+                sum += src[ch * tracks + t];
+            *pcm++ = (int16_t)(sum / (int32_t)channels);
+        }
+    }
+    return bytes;
+}
 static switch_bool_t capture_cb(switch_media_bug_t *bug, void *data, switch_abc_type_t type)
 {
     wm_stream *s = data;
@@ -158,23 +185,28 @@ static switch_bool_t capture_cb(switch_media_bug_t *bug, void *data, switch_abc_
      * must consume on WRITE, otherwise its queue is never drained. */
     if ((type == SWITCH_ABC_TYPE_READ && s->capture != WM_WRITE) ||
         (type == SWITCH_ABC_TYPE_WRITE && s->capture == WM_WRITE)) {
-        uint8_t bytes[SWITCH_RECOMMENDED_BUFFER_SIZE];
+        /* A stereo media bug may write twice the native packet size. */
+        int16_t pcm[SWITCH_RECOMMENDED_BUFFER_SIZE];
+        size_t length;
         switch_frame_t f = {0};
         int capture;
         pthread_mutex_lock(&wm.lock);
         capture = s->active && s->connected;
         pthread_mutex_unlock(&wm.lock);
         /* Drain one frame even while disconnected: never replay buffered old audio. */
-        f.data = bytes;
-        f.buflen = sizeof(bytes);
+        f.data = pcm;
+        f.buflen = sizeof(pcm) / s->channels;
         if (switch_core_media_bug_read(bug, &f, SWITCH_FALSE) != SWITCH_STATUS_SUCCESS ||
             switch_test_flag(&f, SFF_CNG) || !f.datalen || !capture)
+            return SWITCH_TRUE;
+        length = export_pcm(pcm, &f, s->channels);
+        if (!length)
             return SWITCH_TRUE;
         pthread_mutex_lock(&wm.lock);
         if (s->active && s->connected) {
             s->frames_dropped +=
                 wm_pcm_append(s->audio, &s->used, (size_t)s->cfg.queue_size, (size_t)s->cfg.drop_threshold,
-                              (size_t)s->channels * 2, f.data, f.datalen);
+                              (size_t)s->channels * 2, pcm, length);
         }
         pthread_mutex_unlock(&wm.lock);
     }
