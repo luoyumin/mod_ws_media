@@ -1,7 +1,7 @@
 """Time-stamped, sample-identifiable RTP for the isolated pause/resume benchmark."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from copy import copy
 import json
 import math
@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import struct
+import ssl
 import time
 import uuid
 from urllib.parse import urlsplit
@@ -197,7 +198,8 @@ async def trial(a, api, u, sent, pause, receive_buffer):
                         drop_ops=int(after['frames_dropped'])-int(before['frames_dropped']))
 
 
-async def measure(a, api, u):
+@asynccontextmanager
+async def marked_call(api, u):
     loop = asyncio.get_running_loop()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as rtp:
         rtp.bind(('127.0.0.1', 0))
@@ -212,12 +214,7 @@ async def measure(a, api, u):
                                              f'sofia/media-test/fixture@127.0.0.1:{port} &echo()')
             assert result.startswith('+OK'), result
             await asyncio.sleep(.5)
-            receive_buffer = int(os.environ.get('PAUSE_RCVBUF', '0'))
-            rounds = ((2, 8),) if a.load_legs else ((0, .25, 2, 8), (.25, 2, 8), (.25, 2, 8))
-            for trial_no, pauses in enumerate(rounds, 1):
-                for pause in pauses:
-                    row = await trial(a, api, u, sent, pause, receive_buffer)
-                    print('PAUSE ' + json.dumps(dict(trial=trial_no, **row)), flush=True)
+            yield sent
         finally:
             try:
                 await asyncio.to_thread(api, f'uuid_kill {u}')
@@ -226,6 +223,44 @@ async def measure(a, api, u):
                 with suppress(asyncio.CancelledError):
                     await source
                 sip.close()
+
+
+async def check_cadence(a, api):
+    u = str(uuid.uuid4())
+    url = a.wss_url or a.ws_url
+    tls = {'ssl': ssl.create_default_context(cafile=a.ca)} if url.startswith('wss:') else {}
+    async with marked_call(api, u) as sent, connect(
+            url, subprotocols=['ws-media-v1'], compression=None,
+            additional_headers={'Authorization': f'Bearer {a.token}'}, **tls) as ws:
+        assert json.loads(await asyncio.wait_for(ws.recv(), 3))['event'] == 'ready'
+        await ws.send(json.dumps(dict(action='start', id='clock', leg_uuid=u, **{'in': 'stereo'})))
+        start = json.loads(await asyncio.wait_for(ws.recv(), 3))
+        assert start['event'] == 'start' and start['media_format']['sample_rate'] == RATE, start
+        timeline = Timeline(sent)
+        warmup = CLOCK() + .5
+        while CLOCK() < warmup:
+            await read_audio(ws, timeline)
+        first, missing = timeline.last, timeline.missing
+        started = CLOCK()
+        while CLOCK() - started < 2:
+            await read_audio(ws, timeline)
+        elapsed = CLOCK() - started
+        gaps = timeline.missing - missing
+        received = (timeline.last - first - gaps) * 2 / RATE
+        print(f'Independent RTP clock: received={received:.3f}s in {elapsed:.3f}s, '
+              f'missing={gaps * 2} source samples', flush=True)
+        assert .75 < received / elapsed < 1.25, 'marked RTP capture cadence'
+        assert gaps == 0, 'missing marked RTP audio on the local link'
+
+
+async def measure(a, api, u):
+    async with marked_call(api, u) as sent:
+        receive_buffer = int(os.environ.get('PAUSE_RCVBUF', '0'))
+        rounds = ((2, 8),) if a.load_legs else ((0, .25, 2, 8), (.25, 2, 8), (.25, 2, 8))
+        for trial_no, pauses in enumerate(rounds, 1):
+            for pause in pauses:
+                row = await trial(a, api, u, sent, pause, receive_buffer)
+                print('PAUSE ' + json.dumps(dict(trial=trial_no, **row)), flush=True)
 
 
 def run(a, api):
