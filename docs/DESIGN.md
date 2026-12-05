@@ -1,7 +1,7 @@
 # Media export architecture
 
-This document describes the development branch. Git tags preserve the v1.2.0
-implementation and older design history. Only capture/export is implemented.
+This module exports decoded FreeSWITCH audio through outbound WebSocket
+connections and inbound WS/WSS subscriptions.
 
 ## Responsibilities
 

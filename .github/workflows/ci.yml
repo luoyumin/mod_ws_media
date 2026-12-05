@@ -47,6 +47,16 @@ jobs:
       - name: Build
         run: make && make test
 
+      - name: Build and test the release source archive
+        if: matrix.alpine == '3.22'
+        run: |
+          archive=$(mktemp -d)
+          git archive --format=tar --output="$archive/source.tar" HEAD
+          mkdir "$archive/src"
+          tar -xf "$archive/source.tar" -C "$archive/src"
+          make -C "$archive/src"
+          make -C "$archive/src" test
+
       - name: Check FreeSWITCH source installer
         run: sh tests/test-source-install.sh
 

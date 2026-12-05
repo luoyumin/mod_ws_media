@@ -6,6 +6,11 @@ module directory and test certificate; it does not overwrite an installed module
 Ports 18021, 18080 and 18443 must be available. Temporary logs are retained and
 the runner prints their directory.
 
+Run the integration and load suites from a Git checkout. Release source
+archives include the standalone queue test (`make test`). To inspect the
+files selected for a release, run `git archive --format=tar HEAD | tar -tf -`.
+The archive manifest is defined in the repository's `.gitattributes`.
+
 Requirements: built `mod_ws_media.so`, FreeSWITCH with mod_loopback, mod_sndfile,
 mod_dptools, mod_commands and mod_event_socket; OpenSSL CLI; Python 3.10+ with
 `websockets>=14` (`python3 -m pip install 'websockets>=14,<17'`).

@@ -1,7 +1,7 @@
 # Persistent server connections — protocol 1
 
-This is the inbound protocol for the development branch. It is separate from
-outbound client mode, whose peer still receives start / PCM / stop / Close.
+Inbound clients subscribe to a live FreeSWITCH leg. In outbound client mode,
+the module connects to its peer and sends start / PCM / stop / Close.
 Server connections remain open across successive legs. There is no concurrent
 multiplexing, input audio, pause/resume or call-control API.
 
@@ -140,7 +140,7 @@ sockets are also bounded by the lws context FD budget and header pool. Excess
 control replies close the connection. At 48 kHz stereo, PCM arrives at 192000 bytes/s. The default 8192-byte
 queue holds about 43 ms of audio on that leg. Size `max-queue-size` for the
 stream's data rate and the scheduling delay the deployment must absorb. See
-the [concurrent SIP measurements](VALIDATION.md) for a tested configuration.
+the [PCM queue settings](../README.md#choosing-a-pcm-queue-size) for monitoring and transcription.
 
 WS and WSS use separate configured ports. Certificate and key paths are
 explicit, e.g. `$${certs_dir}/ws_media.crt` and `$${certs_dir}/ws_media.key`.

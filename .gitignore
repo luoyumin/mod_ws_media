@@ -23,3 +23,4 @@ __pycache__/
 
 # local test harness & recordings (not shipped)
 test/
+/ws_media_recordings/

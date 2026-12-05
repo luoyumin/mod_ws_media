@@ -3,7 +3,12 @@
 Notable changes per release. Releases before v1.2.0 are described in the
 [GitHub Releases](https://github.com/luoyumin/mod_ws_media/releases) notes.
 
-## Unreleased
+## v1.3.0
+
+Trusted clients can subscribe to a live leg over WS or WSS and reuse the
+connection after capture ends. The inbound listeners are opt-in. Upgrading an
+existing outbound deployment requires libwebsockets 4.3.x with OpenSSL support.
+Existing client commands and the default 8 KiB PCM queue carry forward.
 
 - A change in decoded sample rate or packet duration ends the current export
   with `media_format_changed`. A fresh start advertises the negotiated format.

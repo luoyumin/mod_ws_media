@@ -7,15 +7,12 @@ service over a WebSocket** in real time. The audio is decoded **L16 PCM**, so th
 server never deals with the RTP codec. Built for real-time ASR / transcription,
 recording, and audio analytics.
 
-**Development branch:** client and server transports use libwebsockets + OpenSSL.
-Existing outbound capture remains tap-only. New inbound WS/WSS listeners allow a
-trusted client to select a leg, receive its audio, and reuse the same connection
-for another leg after the first stops. One active leg per connection; no audio
-injection, pause/resume or multiplexing.
+In outbound mode the module connects to the service that consumes the audio.
+In server mode a trusted client connects to a WS or WSS listener, selects a
+live leg by UUID, and receives its audio. After capture ends, the client can
+use the same connection for another leg. Each connection exports one leg at a time.
 
-See [server protocol](docs/SERVER_PROTOCOL.md), [architecture](docs/DESIGN.md)
-and [integration tests](tests/README.md). See [validation scope](docs/VALIDATION.md)
-for measured checks and remaining limits. This branch has not been released.
+See the [server protocol](docs/SERVER_PROTOCOL.md) and [module architecture](docs/DESIGN.md).
 
 ---
 
@@ -54,11 +51,11 @@ Routing is intentionally kept out of the module: it is a faithful per-leg pipe.
 
 ## Requirements
 
-- FreeSWITCH **1.10.x** (headers to build against).
+- FreeSWITCH development headers matching the runtime (tested with 1.10.x and 1.11.4).
 - OpenSSL (libssl + libcrypto).
 - libwebsockets **4.3.x** development headers/library, built with client, server
   and OpenSSL support; async DNS is recommended (see architecture limitations).
-- A C compiler + `make`; `pkg-config` recommended.
+- A C compiler, `make` and `pkg-config`.
 
 The channel must have a **real media path** — the media bug cannot attach to a
 channel in `bypass_media`/`proxy_media` mode or one that is only `park`ed. Use
@@ -181,11 +178,10 @@ uuid_ws_media <uuid> start
 | `call_id=…` | `ws_media_call_id` | Your business id (into the `start` frame) | the leg's FS uuid |
 | — | `ws_media_meta` | Arbitrary JSON passed through to the server | `{}` |
 
-## Wire protocol
+## Outbound wire protocol
 
-On connect the module sends one JSON **text** frame, then streams **binary** L16
-PCM. (Full/target protocol incl. injection is specified in
-[`docs/DESIGN.md`](docs/DESIGN.md).)
+On connect the module sends a JSON **text** frame describing the capture, then
+streams **binary** L16 PCM.
 
 ```json
 {
@@ -276,10 +272,10 @@ section. They apply to every leg captured by that module instance.
 <param name="drop-threshold" value="16384"/>
 ```
 
-In two 64-stream WSS tests at 150 ms RTT and 2% random packet loss per
-direction, the 32 KiB queue reduced missing audio by 45–49% relative to
+In two 30-second tests with 64 concurrent 16 kHz stereo WSS streams,
+150 ms RTT, 15 ms one-way jitter and 2% random loss per direction, the 32 KiB queue reduced missing audio by 45–49% relative to
 8 KiB. Capture-to-client P99 latency increased by 359–454 ms, and both
-runs still had audio gaps. [Queue comparison and test conditions](docs/VALIDATION.md#comparing-the-8-kib-and-32-kib-pcm-queues).
+runs still had audio gaps.
 
 ## Inbound server mode
 
@@ -304,19 +300,6 @@ uuid_ws_media <uuid> stats
 
 See [SERVER_PROTOCOL.md](docs/SERVER_PROTOCOL.md) for authentication, responses,
 errors, cleanup and the example client.
-
-## Roadmap
-
-- **v1.x — fork only** (this line): `v1.0` tap (read/write/mixed/stereo) ✅;
-  `v1.1` graceful teardown ✅; `v1.2` capture/teardown correctness + `stats` ✅;
-  optional capture resampling (default native) — planned, low priority.
-- **v2.x — injection & routing**: inject the server's processed audio back into
-  a chosen leg (same-leg, then cross-leg / cross-call). Enables real-time
-  translation, prompts, agent whisper.
-- **v3.x**: pause/resume, framed media header, auth extensions (Bearer/mTLS),
-  multiplexing, optional gRPC transport.
-
-Design and target protocol: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ## License
 
