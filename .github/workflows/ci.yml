@@ -51,7 +51,7 @@ jobs:
         if: matrix.alpine == '3.22'
         run: |
           archive=$(mktemp -d)
-          git archive --format=tar --output="$archive/source.tar" HEAD
+          git -c safe.directory="$PWD" archive --format=tar --output="$archive/source.tar" HEAD
           mkdir "$archive/src"
           tar -xf "$archive/source.tar" -C "$archive/src"
           make -C "$archive/src"
