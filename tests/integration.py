@@ -161,6 +161,17 @@ def audio(w, duration=.35):
     return data
 
 
+def active_tone_seconds(pcm, fmt):
+    bytes_per_second = 2 * fmt['channels'] * fmt['sample_rate']
+    packet_bytes = bytes_per_second * fmt['ptime'] // 1000
+    active = 0
+    for offset in range(0, len(pcm), packet_bytes):
+        packet = pcm[offset:offset + packet_bytes]
+        if any(abs(sample) > 1000 for sample, in struct.iter_unpack('<h', packet)):
+            active += len(packet)
+    return active / bytes_per_second
+
+
 def tone_amplitude(samples, rate, hz):
     # Goertzel on 100 ms windows (whole periods for both fixture tones).
     n = rate // 10
@@ -208,6 +219,13 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                 kill(u)
             print('PASS all connections and bindings released', flush=True)
             raise SystemExit(0)
+        if a.sip_port:
+            eventually(lambda: any('media-test' in line and 'RUNNING' in line
+                                   for line in api('sofia status').splitlines()), timeout=10)
+            from pause_latency import check_cadence
+            for _ in range(3):
+                asyncio.run(check_cadence(a, api, tmp))
+
         # Reject before any leg allocation.
         target = urllib.parse.urlparse(a.ws_url)
         def upgrade_status(path, protocol, token):
@@ -287,6 +305,7 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                         check((native.getnchannels(), native.getframerate()) ==
                               (ch, start['media_format']['sample_rate']), native.getparams())
                         native_seconds = native.getnframes() / native.getframerate()
+                        native_pcm = native.readframes(native.getnframes())
                     request(w, 'stats', u)
                     stats = event(w, 'stats')
                     check(stats['frames_sent'] > 0 and stats['frames_dropped'] == 0, stats)
@@ -294,7 +313,12 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                           f'elapsed={elapsed:.3f}s', flush=True)
                     # The native recorder drains on READ_PING even for write-only
                     # capture. Its WAV can be shorter than the delivered write stream.
-                    check(seconds >= native_seconds - .12, 'PCM shorter than native recording')
+                    # READ_PING may pad missing input with silence. Count the
+                    # 440 Hz tone in each 20 ms packet independently on both taps.
+                    native_tone = active_tone_seconds(native_pcm, start['media_format'])
+                    received_tone = active_tone_seconds(data, start['media_format'])
+                    print(f'Active tone {mode}: received={received_tone:.3f}s native={native_tone:.3f}s', flush=True)
+                    check(received_tone >= native_tone - .12, 'less source tone than native recording')
                     if mode != 'write':
                         check(seconds <= native_seconds + .12, 'PCM longer than native recording')
                     check(.5 < seconds < 1.25 * elapsed, 'unexpected loopback PCM duration')
@@ -480,11 +504,6 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
         check(time.monotonic()-t < 2, 'hangup stalled in connect/backoff')
         eventually(lambda: json.loads(api('ws_media connections')) == [])
         if a.sip_port:
-            eventually(lambda: any('media-test' in line and 'RUNNING' in line
-                                   for line in api('sofia status').splitlines()), timeout=10)
-            from pause_latency import check_cadence
-            for _ in range(3):
-                asyncio.run(check_cadence(a, api, tmp))
             for codec, rate, ptime, channels in [('PCMU', 8000, 30, 1), ('PCMU', 8000, 20, 1),
                                                   ('L16', 16000, 20, 1),
                                                   ('L16', 48000, 10, 1), ('L16', 16000, 20, 2)]:
