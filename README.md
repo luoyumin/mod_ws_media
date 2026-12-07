@@ -47,12 +47,9 @@ returned both values on the `queued_bytes` line.
 - **Per-call configuration** — target URL, capture mode, role and metadata are
   set per call (command args / channel variables); the global config is only
   defaults.
-- **Capture modes** (`in=`):
-  - `read` — this leg's own party (its mic; what it *says*) — mono, "self"
-  - `write` — the far party (what this leg *hears*) — mono, "peer"
-  - `mixed` — both parties summed into one mono channel
-  - `stereo` — both parties separated: **left = read (self), right = write
-    (peer)** — natural speaker separation
+- **Capture modes on the selected leg** — `read` or `write` captures one
+  direction in mono. `mixed` combines both directions in mono. `stereo` keeps
+  them separate, with `read` on the left and `write` on the right.
 - **Codec-agnostic** — media-bug audio is always decoded L16, so it works the
   same for PCMU/PCMA/G.722/Opus. Sample rate is the channel's native rate.
 - **Graceful degradation** — automatic reconnect in client mode, and a recoverable *bypass*
@@ -62,16 +59,26 @@ returned both values on the `queued_bytes` line.
 
 ## How it works
 
-The module attaches a FreeSWITCH media bug (stream tap) to the leg. In the
-`READ` callback (`WRITE` for a write-only tap) it pulls decoded, already-synchronized L16 frames via
-`switch_core_media_bug_read` and streams them to the WebSocket server. Direction
-semantics (fixed by FreeSWITCH, verified by live test):
+**The UUID selects the leg. The `in` option selects what to capture on that leg.**
+Every leg has two media directions, named from the point of view of FreeSWITCH.
 
-- **READ** = the party on this leg (its microphone) — what the leg *says* → "self".
-- **WRITE** = the far party (what the leg *hears*) → "peer".
-- In `stereo`: **left = read (self), right = write (peer)**.
+- **`read` (leg → FreeSWITCH)** is audio FreeSWITCH receives from the selected leg.
+- **`write` (FreeSWITCH → leg)** is audio FreeSWITCH sends to the selected leg.
 
-Routing is intentionally kept out of the module: it is a faithful per-leg pipe.
+In a bridged call between A and B, each speaker's audio passes through both legs.
+
+| Audio path | If you select A's UUID | If you select B's UUID |
+|---|---|---|
+| A speaks to B (A → FreeSWITCH → B) | `read` | `write` |
+| B speaks to A (B → FreeSWITCH → A) | `write` | `read` |
+
+If FreeSWITCH plays **music on hold to A**, that music is on A's `write` track.
+If A's endpoint sends music into the call, that music is on A's `read` track.
+With A's UUID and `in=stereo`, both tracks arrive over one WebSocket connection.
+
+The module attaches a FreeSWITCH media bug (stream tap) to the selected leg.
+It reads decoded L16 frames with `switch_core_media_bug_read` in the `READ`
+callback (`WRITE` for write-only capture) and streams a copy over WebSocket.
 
 ## Requirements
 
@@ -145,7 +152,7 @@ Then point a live call at it (needs a real media path — see Requirements):
 ```bash
 uuid_ws_media <uuid> start ws://127.0.0.1:8080/media in=stereo role=agent
 # ...talk, then hang up...
-# -> ws_media_recordings/<call_id>_<port>.wav  (stereo: left=self, right=peer)
+# -> ws_media_recordings/<call_id>_<port>.wav  (left=read, right=write)
 ```
 
 ## Usage
@@ -198,7 +205,7 @@ uuid_ws_media <uuid> start
 |---|---|---|---|
 | `ws://…` / `wss://…` | `ws_media_url` | Target URL (host/port/path) | conf `ws-host/port/path` |
 | `in=read\|write\|mixed\|stereo` | `ws_media_in` | Capture mode | `read` |
-| `role=…` | `ws_media_role` | Role label of this leg (into the `start` frame) | `self` |
+| `role=…` | `ws_media_role` | Label for the `read` track in the `start` frame | `self` |
 | `call_id=…` | `ws_media_call_id` | Your business id (into the `start` frame) | the leg's FS uuid |
 | — | `ws_media_meta` | JSON object sent as `start.custom` (up to 4096 bytes) | `{}` |
 
@@ -226,6 +233,10 @@ streams **binary** L16 PCM.
 }
 ```
 
+In `capture.tracks`, `source` identifies the media direction for each stereo
+channel. The `write` track carries the role label `peer` even when FreeSWITCH
+is playing music to the leg.
+
 In outbound mode the module ends a capture with a matching `stop` and then a WebSocket
 **Close** frame with status `1000`:
 
@@ -244,8 +255,8 @@ you drain a backend for redeployment.
 
 Binary frames: raw signed 16-bit little-endian PCM.
 - `sample_rate` = the channel's native rate (e.g. G.722 → 16000, Opus → 48000).
-- channels: `read`/`write`/`mixed` = 1; `stereo` = 2 (interleaved `[L R L R …]`,
-  left = read/self, right = write/peer).
+- `read`, `write` and `mixed` use one channel. `stereo` interleaves two
+  channels (`[L R L R …]`), with `read` on the left and `write` on the right.
 - A binary message is **not** guaranteed to be exactly one 20 ms frame; treat it
   as a byte stream.
 
