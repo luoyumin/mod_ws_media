@@ -14,7 +14,7 @@ include $(top_srcdir)/build/modmake.rulesam
 MODNAME=mod_ws_media
 
 mod_LTLIBRARIES = mod_ws_media.la
-mod_ws_media_la_SOURCES  = mod_ws_media.c
-mod_ws_media_la_CFLAGS   = $(AM_CFLAGS)
-mod_ws_media_la_LIBADD   = $(switch_builddir)/libfreeswitch.la -lssl -lcrypto
+mod_ws_media_la_SOURCES  = mod_ws_media.c src/ws_media_session.c src/ws_media_transport.c src/ws_media.h src/ws_media_queue.h
+mod_ws_media_la_CFLAGS   = $(AM_CFLAGS) $(shell pkg-config --cflags libwebsockets) -pthread
+mod_ws_media_la_LIBADD   = $(switch_builddir)/libfreeswitch.la -lssl -lcrypto $(shell pkg-config --libs libwebsockets) -pthread
 mod_ws_media_la_LDFLAGS  = -avoid-version -module -no-undefined -shared
