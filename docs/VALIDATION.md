@@ -1,5 +1,75 @@
 # Development validation
 
+## PCM wakeup and queue loss — 2026-12-07
+
+The release check on `25ef6ee` found 2,816 marked input samples in the native
+FreeSWITCH WAV that never reached the WSS client (58.7 ms at 48 kHz). The
+module recorded three queue trims on that single loopback connection after
+call and connection churn. The trace used numbered RTP samples, verified TLS
+and the default 8192-byte PCM queue with a 4096-byte trim target.
+
+With the same build and normal 10 ms maintenance timer, a local macOS trace
+caught the fifth 1920-byte stereo frame arriving about 1.5 ms after the first
+frame of a burst. The queue had last drained 47.5 ms earlier. The first four
+frames occupied 7680 bytes. The fifth triggered a trim before the next write,
+and 896 input samples present in the native WAV were missing from WSS.
+The old capture callback enqueued audio without waking the socket service.
+
+Commit `bfaca81` wakes the service thread on the first newly ready stream.
+It drains ready streams through socket writable callbacks. Across traced
+empty-to-nonempty intervals, median time from the first enqueue to the first
+queue drain was 4.79 ms before and 0.11 ms after the change on macOS. These
+instrumented timings cover the module queue only.
+
+To isolate the timer dependency, the Linux regression spaces module
+maintenance ticks 60 ms apart while leaving RTP and socket readiness alone.
+The same test module wrapper on the old revision lost 32,448 numbered
+samples on Alpine. The fixed module delivered every marked sample in the
+comparison window. A separate macOS run with the same timer delay changed
+from 31,424 missing samples to zero. The ordinary integration suite also
+measures one window before and two after connection and call churn.
+
+A repeat hosted macOS run passed the stereo marker check and reported 1.340 s
+of mono loopback tone against a 1.120 s native file. The client had already
+been receiving before the blocking recorder-start command, and the recorder
+used FreeSWITCH's default 25-frame prebuffer. Those durations alone could not
+identify a duplicate. The tone test now disables recorder prebuffering and
+brackets the native recording with received PCM. It compares an inner capture
+against the WAV and the WAV's active tone against the surrounding capture.
+A separate 48 kHz mono read test decodes the numbered input, fails on repeated
+or reordered samples, and compares the same interval with the native WAV.
+The marked tests also require zero module queue trims.
+
+The native macOS and Alpine runs exercised 100 binding/reuse cycles on each
+listener. The macOS module also passed the lifecycle suite under ASan/UBSan
+with the host FreeSWITCH uninstrumented, global registration instrumentation
+disabled and leak detection off. Separately, 64 simultaneous SIP calls ran
+two 30-second rounds over WS/WSS. Both had zero queue trims, the lowest audio
+duration / wall time was 0.998, and all bindings and connections were released.
+
+### 64 concurrent WSS subscriptions
+
+Each row covers 30 seconds, 64 live SIP legs, 16 kHz stereo and the same
+8192/4096-byte queue settings on Alpine 3.22. Netem used seed 4200, with the
+listed loss applied separately in each direction. P95 and P99 pool received
+samples across the legs, from the module capture hook to the WSS client.
+Missing duration is summed across all legs.
+
+| Revision | RTT / one-way jitter (ms) | Loss per direction | P95 (ms) | P99 (ms) | Missing audio (s) | Legs with gaps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before | 0 / 0 | 0% | 10.79 | 15.92 | 0 | 0 |
+| Fixed | 0 / 0 | 0% | 0.25 | 0.57 | 0 | 0 |
+| Fixed | 20 / 2 | 0% | 11.94 | 12.12 | 0 | 0 |
+| Fixed | 80 / 8 | 0% | 47.58 | 58.78 | 0 | 0 |
+| Fixed | 80 / 8 | 0.5% | 62.82 | 133.96 | 0 | 0 |
+| Before | 150 / 15 | 2% | 691.47 | 1078.26 | 80.252 | 58 |
+| Fixed | 150 / 15 | 2% | 674.51 | 1030.67 | 75.148 | 58 |
+
+Each profile/revision pair was run once in this comparison. In the last
+row, 3.91% of captured audio was missing. Waking on capture removes a
+periodic scheduling delay. A stalled writer or a descheduled service thread
+can still exhaust the bounded queue.
+
 ## Capture lifecycle regressions — 2026-12-05
 
 - A live SIP re-INVITE changes PCMU 8 kHz to L16 16 kHz on the same leg.

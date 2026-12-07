@@ -235,6 +235,7 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
             asyncio.run(check_cadence(a, api, tmp))
             if a.cadence_only:
                 raise SystemExit(0)
+            asyncio.run(check_cadence(a, api, tmp, 'read'))
 
         # Reject before any leg allocation.
         target = urllib.parse.urlparse(a.ws_url)
@@ -300,14 +301,19 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                     reference = Path(tmp) / f'{u}.wav'
                     record_vars = {'read': 'RECORD_READ_ONLY=true', 'write': 'RECORD_WRITE_ONLY=true',
                                    'stereo': 'RECORD_STEREO=true'}
-                    settings = ';'.join(filter(None, ('RECORD_MIN_SEC=0', record_vars.get(mode))))
+                    settings = ';'.join(filter(None, ('RECORD_MIN_SEC=0', 'RECORD_PRE_BUFFER_FRAMES=0',
+                                                      record_vars.get(mode))))
                     check('+OK' in api(f'uuid_setvar_multi {u} {settings}'), settings)
                     audio(w, .5)  # let both playback timers settle
                     check('+OK' in api(f'uuid_record {u} start {reference}'), 'reference recorder start')
+                    # Include audio queued during both blocking recorder commands in
+                    # the outer window. Only the inner window must fit inside the WAV.
+                    leading = audio(w, .15)
                     started = time.monotonic()
                     data = audio(w, 1.5)
                     elapsed = time.monotonic() - started
                     check('+OK' in api(f'uuid_record {u} stop {reference}'), 'reference recorder stop')
+                    trailing = audio(w, .15)
                     ch = start['media_format']['channels']
                     check(len(data) % (2*ch) == 0, 'sample alignment')
                     seconds = len(data)/(2*ch*start['media_format']['sample_rate'])
@@ -326,11 +332,12 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                     # READ_PING may pad missing input with silence. Count the
                     # 440 Hz tone in each 20 ms packet independently on both taps.
                     native_tone = active_tone_seconds(native_pcm, start['media_format'])
-                    received_tone = active_tone_seconds(data, start['media_format'])
-                    print(f'Active tone {mode}: received={received_tone:.3f}s native={native_tone:.3f}s', flush=True)
-                    check(received_tone >= native_tone - .12, 'less source tone than native recording')
+                    received_tone = active_tone_seconds(leading + data + trailing, start['media_format'])
+                    print(f'Active tone {mode}: surrounding capture={received_tone:.3f}s native={native_tone:.3f}s', flush=True)
+                    packet_seconds = start['media_format']['ptime'] / 1000
+                    check(received_tone >= native_tone - packet_seconds, 'less source tone than native recording')
                     if mode != 'write':
-                        check(seconds <= native_seconds + .12, 'PCM longer than native recording')
+                        check(seconds <= native_seconds + packet_seconds, 'PCM longer than native recording')
                     check(.5 < seconds < 1.25 * elapsed, 'unexpected loopback PCM duration')
                     samples = struct.unpack('<'+'h'*(len(data)//2), data)
                     check(max(samples)-min(samples) > 5000, 'missing test tone')

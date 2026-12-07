@@ -39,11 +39,13 @@ active export followed by reload. The slow-reader test requires an observed
 queue drop while a separate connection remains responsive. `CYCLES=100` increases reuse churn.
 
 This is correctness testing, not a production capacity benchmark. Frequency
-checks use a known tone. The loopback tests compare received PCM duration with
-a native FreeSWITCH recording of the same leg. With `SIP_MEDIA_TEST=1`, a
-separate RTP sender supplies numbered samples on a monotonic clock. The client
-checks delivery rate and order over three two-second windows. The native WAV
-and WSS trace identify samples lost before the tap and during export.
+checks use a known tone. The loopback tests compare an inner interval of
+received PCM with a native FreeSWITCH recording of the same leg, and compare
+the WAV's active tone with the surrounding capture. With `SIP_MEDIA_TEST=1`,
+an independent RTP sender supplies numbered samples on a monotonic clock.
+The client checks delivery rate, sample order and queue trims in three
+two-second stereo windows and one mono read window. Comparing the same
+sample IDs in the native WAV and WSS capture isolates loss during export.
 There is no claim that a loopback test covers every codec or SIP topology.
 
 The Alpine CI wakeup regression links a test wrapper that spaces module

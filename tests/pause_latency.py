@@ -79,7 +79,8 @@ async def send_rtp(sock, offer, sent):
 
 
 class Timeline:
-    def __init__(self, sent, observed=None):
+    def __init__(self, sent, observed=None, channels=2):
+        self.pair_format = struct.Struct('<hh' if channels == 1 else '<h2xh2x')
         self.observed = observed
         self.sent = sent
         self.last = None
@@ -87,9 +88,9 @@ class Timeline:
         self.filler = 0
 
     def receive(self, pcm, now):
-        assert isinstance(pcm, bytes) and pcm and len(pcm) % 8 == 0, 'unexpected stereo PCM'
+        assert isinstance(pcm, bytes) and pcm and len(pcm) % self.pair_format.size == 0, 'unexpected PCM sample pair'
         first = None
-        for x, _, y, _ in struct.iter_unpack('<hhhh', pcm):
+        for x, y in self.pair_format.iter_unpack(pcm):
             if (x, y) in ((0, 0), (-1, -1)):
                 self.filler += 1
                 continue
@@ -230,7 +231,8 @@ async def marked_call(api, u):
                 sip.close()
 
 
-async def check_cadence(a, api, directory):
+async def check_cadence(a, api, directory, mode='stereo'):
+    channels = 1 if mode == 'read' else 2
     u = str(uuid.uuid4())
     url = a.wss_url or a.ws_url
     tls = {'ssl': ssl.create_default_context(cafile=a.ca)} if url.startswith('wss:') else {}
@@ -241,11 +243,13 @@ async def check_cadence(a, api, directory):
         reference = Path(directory) / f'{u}.wav'
         assert '+OK' in await asyncio.to_thread(api, f'uuid_setvar_multi {u} RECORD_STEREO=true;RECORD_MIN_SEC=0')
         assert '+OK' in await asyncio.to_thread(api, f'uuid_record {u} start {reference}')
-        await ws.send(json.dumps(dict(action='start', id='clock', leg_uuid=u, **{'in': 'stereo'})))
+        await ws.send(json.dumps(dict(action='start', id='clock', leg_uuid=u, **{'in': mode})))
         start = json.loads(await asyncio.wait_for(ws.recv(), 3))
-        assert start['event'] == 'start' and start['media_format']['sample_rate'] == RATE, start
+        assert start['event'] == 'start', start
+        fmt = start['media_format']
+        assert (fmt['sample_rate'], fmt['channels'], fmt['ptime']) == (RATE, channels, 10), fmt
         observed = set()
-        timeline = Timeline(sent, observed)
+        timeline = Timeline(sent, observed, channels)
         warmup = CLOCK() + .5
         while CLOCK() < warmup:
             await read_audio(ws, timeline)
@@ -267,10 +271,12 @@ async def check_cadence(a, api, directory):
         reference_marks = {i for i in native_marks if first < i <= timeline.last}
         native_gaps = timeline.last - first - len(reference_marks)
         extra_gaps = len(reference_marks - observed)
-        print(f'Independent RTP clock: received={received:.3f}s in {elapsed:.3f}s, '
+        print(f'Independent RTP clock ({mode}): received={received:.3f}s in {elapsed:.3f}s, '
               f'missing={gaps * 2} source samples, native missing={native_gaps * 2}, '
               f'native samples absent from WSS={extra_gaps * 2}', flush=True)
         print(stats, flush=True)
+        counters = dict(line.replace(' ', '').split(':', 1) for line in stats.splitlines())
+        assert int(counters['frames_dropped']) == 0, 'module trimmed the loopback PCM queue'
         assert .75 < received / elapsed < 1.25, 'marked RTP capture cadence'
         assert extra_gaps == 0, 'WSS omitted marked RTP samples present in the native FreeSWITCH recording'
 

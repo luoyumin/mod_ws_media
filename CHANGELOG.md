@@ -36,7 +36,8 @@ Existing client commands and the default 8 KiB PCM queue carry forward.
   `uuid_ws_media` and dialplan entry points remain available.
 - Write-only capture reads on the WRITE callback: FS emits READ only when
   READ_STREAM is enabled. Previously write-only capture could emit no PCM.
-- Per-leg queues have a hard byte cap and trim on PCM sample boundaries.
+- A newly nonempty PCM queue wakes the WebSocket service for prompt delivery.
+  Per-leg queues retain their hard byte cap and trim on PCM sample boundaries.
   Disconnected / ended streams discard queued audio. Start/stop JSON is escaped
   and validated rather than formatted into fixed-size buffers.
 - Intentional stricter input handling: invalid config fails module load;
