@@ -38,7 +38,10 @@ brackets the native recording with received PCM. It compares an inner capture
 against the WAV and the WAV's active tone against the surrounding capture.
 A separate 48 kHz mono read test decodes the numbered input, fails on repeated
 or reordered samples, and compares the same interval with the native WAV.
-The marked tests also require zero module queue trims.
+The marked tests also require zero module queue trims. In a local control,
+adding 250 ms before the recorder-start command caused the former test to
+count 1.820 s of PCM against 1.540 s in the WAV on the same module binary.
+The bracketed test passed the WS and WSS tone checks with that delay.
 
 The native macOS and Alpine runs exercised 100 binding/reuse cycles on each
 listener. The macOS module also passed the lifecycle suite under ASan/UBSan
@@ -69,6 +72,13 @@ Each profile/revision pair was run once in this comparison. In the last
 row, 3.91% of captured audio was missing. Waking on capture removes a
 periodic scheduling delay. A stalled writer or a descheduled service thread
 can still exhaust the bounded queue.
+
+Repeating the 150 ms / 15 ms / 2% profile on the fixed build with a
+32 KiB queue and 16 KiB trim target produced 30.392 s missing across 38
+of 64 legs, with 135 trims, P95 957.85 ms and P99 1285.78 ms. Compared
+with the 8 KiB run, it lost 44.756 s less audio (59.6% fewer missing
+samples), while P95 increased by 283.34 ms and P99 by 255.11 ms.
+Both queue sizes had one run on this build with this seed.
 
 ## Capture lifecycle regressions — 2026-12-05
 

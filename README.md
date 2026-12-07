@@ -274,10 +274,11 @@ section. They apply to every leg captured by that module instance.
 <param name="drop-threshold" value="16384"/>
 ```
 
-In two 30-second tests with 64 concurrent 16 kHz stereo WSS streams,
-150 ms RTT, 15 ms one-way jitter and 2% random loss per direction, the 32 KiB queue reduced missing audio by 45–49% relative to
-8 KiB. Capture-to-client P99 latency increased by 359–454 ms, and both
-runs still had audio gaps.
+In a 30-second test per queue size with 64 concurrent 16 kHz stereo WSS
+streams, 150 ms RTT, 15 ms one-way jitter and 2% loss per direction, the
+8 KiB queue lost 75.15 seconds out of 1,920 seconds of captured audio.
+The 32 KiB queue lost 30.39 seconds under the same profile. Capture-to-client
+P99 latency rose from 1.03 to 1.29 seconds. Both configurations had gaps.
 
 ## Inbound server mode
 
