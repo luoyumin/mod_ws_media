@@ -42,6 +42,7 @@ p.add_argument('--server-key', help='Test-only TLS key for a legacy peer')
 p.add_argument('--token', required=True)
 p.add_argument('--test-listener-limits', action='store_true', help='Runner has max-connections=4 and handshake-timeout=3')
 p.add_argument('--sip-port', type=int, help='Runner-owned Sofia tone profile')
+p.add_argument('--cadence-only', action='store_true', help='Run only the SIP/WSS numbered-sample probe')
 p.add_argument('--weaknet', action='store_true', help='Measure marked captures over impaired WSS')
 p.add_argument('--pause-latency', action='store_true', help='Measure a paused receiver with time-marked RTP')
 p.add_argument('--load-legs', type=int, default=0, help='Run two concurrent SIP media rounds on an isolated runner')
@@ -50,6 +51,8 @@ p.add_argument('--cycles', type=int, default=30)
 p.add_argument('--unload-test', action='store_true')
 p.add_argument('--runtime-config', type=Path, help='Runner-owned isolated XML for failure tests')
 a = p.parse_args()
+if a.cadence_only and not a.sip_port:
+    p.error('--cadence-only requires --sip-port')
 legs = set()
 checks = 0
 last_originate = 0.0
@@ -230,6 +233,8 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                                    for line in api('sofia status').splitlines()), timeout=10)
             from pause_latency import check_cadence
             asyncio.run(check_cadence(a, api, tmp))
+            if a.cadence_only:
+                raise SystemExit(0)
 
         # Reject before any leg allocation.
         target = urllib.parse.urlparse(a.ws_url)

@@ -46,6 +46,12 @@ checks delivery rate and order over three two-second windows. The native WAV
 and WSS trace identify samples lost before the tap and during export.
 There is no claim that a loopback test covers every codec or SIP topology.
 
+The Alpine CI wakeup regression links a test wrapper that spaces module
+maintenance ticks at least 60 ms apart. One 48 kHz stereo leg sends numbered
+10 ms frames through WSS with the default 8 KiB queue. The native WAV and
+received sample numbers must still match. Set `CADENCE_ONLY=1` to run this
+probe with a separately built module supplied via `MODULE_PATH`.
+
 Set `SIP_MEDIA_TEST=1` with mod_sofia, mod_dialplan_xml and mod_tone_stream
 installed to add local SIP/RTP calls. The test negotiates PCMU and L16 at
 8/16/48 kHz and 10/20/30 ms, including native stereo. A SIP re-INVITE changes the rate on a live leg and verifies the stop boundary

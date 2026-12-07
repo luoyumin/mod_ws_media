@@ -232,9 +232,16 @@ static switch_bool_t capture_cb(switch_media_bug_t *bug, void *data, switch_abc_
             return SWITCH_TRUE;
         pthread_mutex_lock(&wm.lock);
         if (s->active && s->connected) {
+            int was_empty = !s->used;
             s->frames_dropped +=
                 wm_pcm_append(s->audio, &s->used, (size_t)s->cfg.queue_size, (size_t)s->cfg.drop_threshold,
                               (size_t)s->channels * 2, pcm, length);
+            if (was_empty && s->used && lws_dll2_is_detached(&s->audio_ready)) {
+                int wake = !wm.audio_ready.head;
+                lws_dll2_add_tail(&s->audio_ready, &wm.audio_ready);
+                if (wake)
+                    lws_cancel_service(wm.context);
+            }
         }
         pthread_mutex_unlock(&wm.lock);
     }
@@ -242,6 +249,9 @@ static switch_bool_t capture_cb(switch_media_bug_t *bug, void *data, switch_abc_
 }
 static void stream_free(wm_stream *s)
 {
+    pthread_mutex_lock(&wm.lock);
+    lws_dll2_remove(&s->audio_ready);
+    pthread_mutex_unlock(&wm.lock);
     free(s->call_id);
     free(s->role);
     free(s->meta);

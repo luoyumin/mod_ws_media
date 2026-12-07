@@ -21,9 +21,11 @@ introduced. Both modes use the same write path and media protocol encoder.
 One service thread owns all lws connections and the stream/connection registries.
 It also serializes start/stop/control commands, so two starts cannot attach the
 same leg. API/dialplan threads enqueue commands and wait for completion; they do
-not manipulate sockets or retain bug pointers. A 10ms lws scheduled callback
-processes commands, retries, capture queues and collection. No per-leg network
-threads are created. Capture latency includes this scheduling interval.
+not manipulate sockets or retain bug pointers. When PCM arrives on an empty queue, the capture callback puts the stream on a
+shared ready list. The first entry wakes the service thread, which requests
+socket writability for each listed stream. A write drains up to 16 KiB and
+requests another writable callback after a full chunk. A separate 10 ms
+timer handles commands, retries, stop deadlines and collection.
 
 A stream is heap-owned, independently of a FreeSWITCH session pool. It stores
 UUID and copied metadata, never a persistent session or media-bug pointer. The

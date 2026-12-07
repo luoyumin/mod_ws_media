@@ -41,6 +41,7 @@ struct wm_stream {
     const char *reason;
     unsigned char *audio;
     size_t used;
+    lws_dll2_t audio_ready;
     uint64_t frames_sent, frames_dropped, bytes_sent;
     switch_time_t since;
     /* All remaining fields belong to the service thread. No session-pool pointers. */
@@ -77,6 +78,7 @@ typedef struct {
     wm_stream *streams;
     wm_conn *connections;
     wm_job *jobs_head, *jobs_tail;
+    lws_dll2_owner_t audio_ready;
     uint64_t next_connection;
     lws_sorted_usec_list_t tick;
     switch_time_t shutdown_at;

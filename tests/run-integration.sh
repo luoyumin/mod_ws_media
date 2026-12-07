@@ -7,6 +7,7 @@ fs_cli=${FS_CLI:-fs_cli}
 fs_modules=${FS_MODULES:-$(pkg-config --variable=modulesdir freeswitch)}
 python=${PYTHON:-python3}
 sip_media_test=${SIP_MEDIA_TEST:-0}
+if [ "${CADENCE_ONLY:-0}" = 1 ]; then sip_media_test=1; fi
 load_legs=${LOAD_LEGS:-0}
 pause_test=${PAUSE_LATENCY_TEST:-0}
 if [ "$load_legs" != 0 ] || [ "$pause_test" = 1 ]; then sip_media_test=1; fi
@@ -111,6 +112,7 @@ set --
 if [ "$sip_media_test" = 1 ]; then
  set -- --sip-port "$(cat "$run/sip-port")"
 fi
+if [ "${CADENCE_ONLY:-0}" = 1 ]; then set -- "$@" --cadence-only; fi
 if [ "$pause_test" = 1 ]; then set -- "$@" --pause-latency; fi
 if [ -n "${WEAKNET_TRACE:-}" ]; then set -- "$@" --weaknet; fi
 "$python" "$repo/tests/integration.py" "$@" --load-legs "$load_legs" --load-seconds "${LOAD_SECONDS:-30}" --fs-cli "$fs_cli" --esl-password "$esl_password" \

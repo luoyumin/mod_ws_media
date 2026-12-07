@@ -231,10 +231,31 @@ static int writable(wm_conn *c)
     if (s && !c->closing) {
         unsigned char pcm[16384];
         size_t len = wm_audio_take(s, pcm, sizeof(pcm));
-        if (len)
-            return send_message(c, pcm, len, 1);
+        if (len) {
+            n = send_message(c, pcm, len, 1);
+            if (!n && len == sizeof(pcm))
+                lws_callback_on_writable(c->wsi);
+            return n;
+        }
     }
     return 0;
+}
+/* Only the service thread follows stream->conn or requests socket writes. */
+static void request_audio_writes(void)
+{
+    for (;;) {
+        pthread_mutex_lock(&wm.lock);
+        lws_dll2_t *entry = wm.audio_ready.head;
+        if (entry)
+            lws_dll2_remove(entry);
+        pthread_mutex_unlock(&wm.lock);
+        if (!entry)
+            return;
+        wm_stream *s = lws_container_of(entry, wm_stream, audio_ready);
+        wm_conn *c = s->conn;
+        if (c && c->wsi && !c->closing)
+            lws_callback_on_writable(c->wsi);
+    }
 }
 static int reject(struct lws *wsi, unsigned status)
 {
@@ -246,6 +267,9 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason, void *use
     wm_conn *c = wsi ? lws_get_opaque_user_data(wsi) : NULL;
     (void)user;
     switch (reason) {
+    case LWS_CALLBACK_EVENT_WAIT_CANCELLED:
+        request_audio_writes();
+        break;
     case LWS_CALLBACK_HTTP_CONFIRM_UPGRADE: {
         char sub[128];
         /* Check before lws selects a protocol so unknown offers also get HTTP 400. */
@@ -474,7 +498,7 @@ static void tick(lws_sorted_usec_list_t *sul)
             lws_set_timeout(c->wsi, PENDING_TIMEOUT_USER_OK, LWS_TO_KILL_ASYNC);
             continue;
         }
-        if (c->established && (c->stream || c->reply_count || c->closing))
+        if (c->established && (c->stop_pending || c->start_pending || c->reply_count || c->closing))
             lws_callback_on_writable(c->wsi);
     }
     cp = &wm.connections;
