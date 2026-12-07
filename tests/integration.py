@@ -143,7 +143,7 @@ def request(w, action, u, ident='r1', **extra):
     w.send(json.dumps(dict(action=action, id=ident, leg_uuid=u, **extra)))
 
 
-def event(w, name, timeout=3):
+def event(w, name, timeout=3, pcm=None):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         msg = w.recv(timeout=max(.01, until-time.monotonic()))
@@ -151,6 +151,8 @@ def event(w, name, timeout=3):
             j = json.loads(msg)
             check(j['event'] == name, j)
             return j
+        if pcm is not None:
+            pcm.extend(msg)
     raise AssertionError(name)
 
 
@@ -533,23 +535,38 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                              f'sofia/media-test/4242@127.0.0.1:{a.sip_port} &playback({tone})')
                 check(result.startswith('+OK'), (prefs, result))
                 check(api(f'uuid_getvar {u} rtp_use_codec_channels') == str(channels), f'{prefs} channels')
+                time.sleep(.2)  # let RTP and playback settle before opening the measured segment
                 w, _ = ws_open()
                 with w:
                     modes = ('read', 'write', 'mixed', 'stereo') if channels == 2 else ('stereo',)
                     for mode in modes:
                         tracks = 2 if mode == 'stereo' else 1
+                        outer_start = rtp_media_packets(u, mode)
                         request(w, 'start', u, **{'in': mode})
                         fmt = event(w, 'start')['media_format']
                         check((fmt['sample_rate'], fmt['ptime'], fmt['channels']) == (rate, ptime, tracks), fmt)
-                        audio(w, .2)  # allow RTP and playback to settle
-                        before = rtp_media_packets(u, mode)
+                        # The RTP snapshots and WS events travel on different sockets.
+                        # Bound the complete WS segment with both an inner and an
+                        # outer packet interval, including PCM queued during ESL calls.
+                        inner_start = rtp_media_packets(u, mode)
                         data = audio(w, 1)
-                        packets = rtp_media_packets(u, mode) - before
+                        inner_end = rtp_media_packets(u, mode)
+                        request(w, 'stats', u)
+                        stats = event(w, 'stats', pcm=data)
+                        check(stats['frames_dropped'] == 0, (prefs, mode, stats))
+                        request(w, 'stop', u)
+                        event(w, 'stop', pcm=data)
+                        outer_end = rtp_media_packets(u, mode)
                         samples = struct.unpack('<' + 'h' * (len(data)//2), data)
                         seconds = len(data) / (rate * 2 * tracks)
-                        rtp_seconds = packets * ptime / 1000
-                        check(packets > 0 and abs(seconds - rtp_seconds) <= max(.1, .25 * rtp_seconds),
-                              (prefs, mode, 'PCM seconds', seconds, 'RTP seconds', rtp_seconds))
+                        inner = (inner_end - inner_start) * ptime / 1000
+                        outer = (outer_end - outer_start) * ptime / 1000
+                        print(f'SIP {prefs} {mode}: PCM={seconds:.3f}s, '
+                              f'RTP inner={inner:.3f}s outer={outer:.3f}s, '
+                              f"queue trims={stats['frames_dropped']}", flush=True)
+                        check(outer_start <= inner_start < inner_end <= outer_end and
+                              inner - max(.1, .25 * inner) <= seconds <= outer + max(.1, .25 * outer),
+                              (prefs, mode, 'PCM seconds', seconds, 'RTP bounds', inner, outer))
                         for offset in range(tracks):
                             track = samples[offset::tracks]
                             read = tone_amplitude(track, rate, 660)
@@ -560,7 +577,6 @@ with tempfile.TemporaryDirectory(prefix='ws-media-test-') as tmp, closing(asynci
                                 check(write > max(500, read * 3), (prefs, mode, read, write))
                             else:
                                 check(min(read, write) > 500, (prefs, mode, read, write))
-                        request(w, 'stop', u); event(w, 'stop')
                     if codec == 'PCMU' and ptime == 20:
                         request(w, 'start', u, **{'in': 'read'})
                         fmt = event(w, 'start')['media_format']

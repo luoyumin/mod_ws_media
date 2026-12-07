@@ -43,6 +43,14 @@ adding 250 ms before the recorder-start command caused the former test to
 count 1.820 s of PCM against 1.540 s in the WAV on the same module binary.
 The bracketed test passed the WS and WSS tone checks with that delay.
 
+A separate hosted SIP codec-matrix run counted 0.340 s of PCM against
+0.460 s of inbound RTP for L16 at 48 kHz / 10 ms. All four numbered WSS
+windows passed in the same job. The matrix had stopped collecting PCM before
+the final blocking RTP query. It now counts the entire WS segment through
+the stop event, including audio received during control queries, and compares
+its duration with RTP counter intervals taken inside and outside that segment.
+It checks the queue trim counter on each codec and capture mode.
+
 The native macOS and Alpine runs exercised 100 binding/reuse cycles on each
 listener. The macOS module also passed the lifecycle suite under ASan/UBSan
 with the host FreeSWITCH uninstrumented, global registration instrumentation

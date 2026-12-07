@@ -56,8 +56,11 @@ probe with a separately built module supplied via `MODULE_PATH`.
 
 Set `SIP_MEDIA_TEST=1` with mod_sofia, mod_dialplan_xml and mod_tone_stream
 installed to add local SIP/RTP calls. The test negotiates PCMU and L16 at
-8/16/48 kHz and 10/20/30 ms, including native stereo. A SIP re-INVITE changes the rate on a live leg and verifies the stop boundary
-and the new format after reuse. A 660 Hz incoming tone
+8/16/48 kHz and 10/20/30 ms, including native stereo. Inner and outer RTP
+packet snapshots bracket the complete WS segment through its stop event.
+Each capture checks the queue trim counter. A SIP re-INVITE changes the rate
+on a live leg and verifies the stop boundary and the new format after reuse.
+A 660 Hz incoming tone
 and a 440 Hz outgoing tone verify the content of the exported tracks.
 
 An optional concurrent load run uses the same isolated runner and Sofia modules:
