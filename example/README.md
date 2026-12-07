@@ -5,7 +5,7 @@
 A minimal, **zero-dependency** WebSocket server (pure Python stdlib, no
 `websockets` package) to try `mod_ws_media` end to end without wiring up an ASR
 backend. It completes the RFC 6455 handshake, prints the JSON `start` frame the
-module sends, and writes the streamed L16 PCM to a playable WAV on hangup.
+module sends, and writes the streamed L16 PCM to a playable WAV when the connection closes.
 
 ```bash
 python3 example/echo_server.py [port]     # default 8080
@@ -34,6 +34,7 @@ python3 example/receive_client.py wss://fs.example:8443/media LEG_UUID_A LEG_UUI
 
 Configure the listener and credentials first (see
 [server protocol](../docs/SERVER_PROTOCOL.md)). Both legs must be live when
-selected. Without `--seconds`, each recording runs until the corresponding leg
-ends. Use `--ca` for a private CA; certificate verification stays enabled. This
+selected. Without `--seconds`, the client records each leg until its capture
+ends, including on hangup or a media format change. Use `--ca` for a private
+CA. Certificate verification stays enabled. This
 client does not start, answer or terminate calls.

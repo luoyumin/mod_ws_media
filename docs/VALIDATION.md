@@ -1,5 +1,21 @@
 # Development validation
 
+## v1.2.0 outbound upgrade comparison — 2026-12-07
+
+Built tag `v1.2.0` and candidate `c569383` against the same FreeSWITCH 1.11.4
+installation on macOS. Each ran in isolation with the v1.2.0 sample module
+configuration, the same local SIP peer and the same WS receiver. Both sent a
+version `"1"` start with object-valued metadata and stereo PCM. In both builds,
+an explicit stop sent `call_ended` and Close 1000 while the SIP leg stayed up.
+
+| Probe | v1.2.0 | v2.0.0 candidate |
+|---|---|---|
+| `ws_media_meta=["sales"]` | Receiver got the array and PCM | Start returned `invalid_meta` |
+| Renegotiate 8 kHz to 16 kHz on a live leg | PCM continued on the same socket | Received `media_format_changed` and Close 1000 |
+| `uuid_ws_media <uuid> STATS` | Returned counters | Returned `invalid_command` |
+| Lowercase `stats` | Used and maximum bytes shared one line | Separate `queued_bytes` and `max_queue_size` fields |
+| Change only `bypass-recovery-interval` to 172800 and boot | Module loaded | Module failed to load |
+
 ## PCM wakeup and queue loss — 2026-12-07
 
 The release check on `25ef6ee` found 2,816 marked input samples in the native

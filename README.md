@@ -11,10 +11,34 @@ In outbound mode the module connects to the service that consumes the audio.
 In server mode a trusted client connects to a WS or WSS listener, selects a
 live leg by UUID, and receives its audio. After capture ends, the client can
 use the same connection for another leg. Each connection exports one leg at a time.
+In v2.0.0 both modes provide read-only capture and use media protocol version `"1"`.
 
 See the [server protocol](docs/SERVER_PROTOCOL.md) and [module architecture](docs/DESIGN.md).
 
 ---
+
+## Upgrading from v1.2.0
+
+- **Build and runtime.** Install libwebsockets 4.3.x with client, server and
+  OpenSSL support, including the development files on the build host. Outbound-only
+  deployments also need this library. Inbound listeners default to disabled.
+- **Configuration.** Check the ranges in the [configuration table](#configuration-autoload_configsws_mediaconfxml)
+  before reloading. An out-of-range setting prevents the module from loading.
+  For example, `bypass-recovery-interval=172800` worked in v1.2.0. In v2.0.0
+  the maximum is 86400 seconds, and 0 disables recovery.
+- **Metadata.** Supply a JSON object in `ws_media_meta`. If a caller previously
+  sent `["sales"]`, it can send `{"groups":["sales"]}` and read `custom.groups`
+  in the receiving application. A top-level array or scalar returns `invalid_meta`.
+- **Capture lifecycle.** A change in decoded sample rate or packet duration
+  ends the export with `stop.reason = "media_format_changed"`. To continue
+  recording a live leg, issue a fresh `uuid_ws_media <uuid> start` with the
+  original options and use the new `start.media_format` for the next segment.
+  Outbound `stop` followed by Close 1000 marks the end of a capture. An explicit
+  FreeSWITCH stop can also produce `call_ended` while the leg is still live.
+
+For monitoring scripts, use lowercase `start`, `stop` and `stats` subcommands.
+Parse `queued_bytes` and `max_queue_size` as separate byte counts. v1.2.0
+returned both values on the `queued_bytes` line.
 
 ## Features
 
@@ -176,7 +200,7 @@ uuid_ws_media <uuid> start
 | `in=read\|write\|mixed\|stereo` | `ws_media_in` | Capture mode | `read` |
 | `role=…` | `ws_media_role` | Role label of this leg (into the `start` frame) | `self` |
 | `call_id=…` | `ws_media_call_id` | Your business id (into the `start` frame) | the leg's FS uuid |
-| — | `ws_media_meta` | Arbitrary JSON passed through to the server | `{}` |
+| — | `ws_media_meta` | JSON object sent as `start.custom` (up to 4096 bytes) | `{}` |
 
 ## Outbound wire protocol
 
@@ -243,16 +267,16 @@ much got through before the drop.
 
 | Param | Default | Meaning |
 |---|---|---|
-| `ws-host` / `ws-port` / `ws-path` | `localhost` / `8080` / `/media` | Default target |
+| `ws-host` / `ws-port` / `ws-path` | `localhost` / `8080` / `/media` | Default target (port 1–65535) |
 | `ws-ssl` | `false` | Use TLS (`wss://`) |
 | `ws-ssl-verify` | `false` | Verify server certificate when TLS is on |
 | `ws-auth-user` / `ws-auth-pass` | – | HTTP Basic auth (optional) |
 | `ws-query-params` | – | Extra query string on the handshake URL |
-| `max-queue-size` | `8192` | Per-buffer byte cap before dropping oldest |
-| `drop-threshold` | `4096` | Target size to trim back to when dropping |
-| `reconnect-interval` | `5` | Seconds between client retries (also client connect timeout) |
-| `max-retry-count` | `3` | Reconnect attempts before bypass |
-| `bypass-recovery-interval` | `30` | Seconds in bypass before retrying (`0` = never) |
+| `max-queue-size` | `8192` | Per-leg queue cap in bytes, 1024–16777216 |
+| `drop-threshold` | `4096` | Trim target in bytes, 1 to `max-queue-size - 1` |
+| `reconnect-interval` | `5` | Seconds between client retries and client connect timeout, 1–3600 |
+| `max-retry-count` | `3` | Reconnect attempts before bypass, 1–100000 |
+| `bypass-recovery-interval` | `30` | Seconds in bypass before retrying, 0–86400 (`0` = never) |
 
 Per-call values (URL, capture mode, role, call_id, metadata) come from the
 command / channel variables above and override these defaults.
